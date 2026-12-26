@@ -1,0 +1,145 @@
+confirmed: false
+tracker: linear
+engine: claude-code
+notifiers: []
+
+pick:
+  team: ENG
+  statuses: [Todo]
+  assignee: me
+  requiredLabels: [foreman]
+  skipLabels: [On Hold, Waiting]
+  maxEstimate: 3
+  allowNoEstimate: false
+  requireDescription: true
+  maxTicketsPerRun: 1
+
+routing:
+  allowMultiRepo: false
+  autoRoute: true
+
+statuses:
+  working: In Progress
+  done: In Review
+  merged: null
+  deployed: null
+  handToCreator: false
+
+limits:
+  fixRounds: 3
+  conflictRounds: 5
+  costCapUsd: 5
+  engineTimeoutMinutes: 45
+  reviewWaitHours: 2
+  stallMinutes: 10
+  verifyRetries: 2
+  leaseMinutes: 15
+  maxAttempts: 3
+  keepLogsDays: 30
+  maxConcurrentRuns: 2
+
+guardrails:
+  dailyCostCapUsd: 25
+  maxRunsPerDay: 10
+  haltAfterFailures: 3
+  maxFilesChanged: 40
+  maxLinesChanged: 2000
+  blockedPaths:
+    - ".github/**"
+    - ".claude/**"
+    - "**/CLAUDE.md"
+    - "**/AGENTS.md"
+    - "**/.env"
+    - "**/.env.*"
+    - "**/*.pem"
+    - "**/*.key"
+    - "**/id_rsa*"
+    - ".husky/**"
+  protectedBranches: [main, master, dev]
+  gates: true
+
+watch:
+  pollSeconds: 120
+
+maps:
+  enabled: true
+  refreshCommits: 30
+  costCapUsd: 3
+
+pr:
+  baseBranch: main
+  draft: false
+  defaultType: feat
+  typeByLabel:
+    Bug: fix
+    Feature: feat
+    Improvement: feat
+    tech-debt: refactor
+
+review:
+  botLogins: [coderabbitai]
+
+crossReview:
+  enabled: false
+  reviewer: agy
+  model: null
+  fixRounds: 1
+  timeoutMinutes: 15
+  maxDiffChars: 100000
+
+orchestrator:
+  enabled: true
+  triageModel: haiku
+  planModel: opus
+  complexModel: fable
+  executeModel: sonnet
+  effort: auto
+  triageEffort: auto
+  planEffort: auto
+  complexEffort: auto
+  executeEffort: auto
+  planBudgetShare: 0.35
+  finalReviewEnabled: true
+  webSearchEnabled: false
+
+supervisor:
+  mode: stop
+  checkSeconds: 20
+
+staging:
+  enabled: false
+  beforeMerge: true
+  afterMerge: true
+  postMergeCommentLinear: true
+  postMergeDelaySeconds: 90
+  timeoutMinutes: 12
+  budgetUsd: 1.5
+
+engines:
+  claude-code:
+    model: null
+    fallbackModel: null
+    effort: auto
+    bare: auto
+    allowedTools:
+      - Read
+      - Edit
+      - Write
+      - Glob
+      - Grep
+      - Bash(git status:*)
+      - Bash(git diff:*)
+      - Bash(git log:*)
+      - Bash(git show:*)
+      - Bash(npm:*)
+      - Bash(npx:*)
+      - Bash(yarn:*)
+      - Bash(pnpm:*)
+      - Bash(node:*)
+      - Bash(python:*)
+      - Bash(python3:*)
+      - Bash(pytest:*)
+      - Bash(pip:*)
+      - Bash(uv:*)
+  codex:
+    command: [codex, exec, --sandbox, workspace-write, "-"]

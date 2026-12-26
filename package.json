@@ -1,0 +1,35 @@
+{
+  "name": "foreman",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/cli.ts daemon --dashboard",
+    "setup": "tsx src/cli.ts setup",
+    "doctor": "tsx src/cli.ts doctor",
+    "reclaim": "tsx src/cli.ts reclaim",
+    "dry-run": "tsx src/cli.ts dry-run",
+    "run-once": "tsx src/cli.ts run-once",
+    "daemon": "tsx src/cli.ts daemon",
+    "dashboard": "tsx src/cli.ts dashboard",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "watch-once": "tsx src/cli.ts watch-once"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.1",
+    "tsx": "^4.19.0",
+    "yaml": "^2.5.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.0",
+    "@types/nodemailer": "^8.0.2",
+    "typescript": "^5.6.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

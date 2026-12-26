@@ -1,0 +1,15 @@
+node_modules
+.git
+.env
+.env.*
+!.env.example
+.worker-state
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store
+coverage
+private
+test
+docs

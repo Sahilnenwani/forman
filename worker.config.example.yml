@@ -1,0 +1,37 @@
+guidelinesFile: guidelines.md
+git:
+  authorName: Foreman
+  authorEmail: foreman@example.com
+
+repos:
+  - name: api
+    github: your-org/api
+    about: "Main backend: login, users, orders and the REST API."
+    labels: [Backend]
+    verify: ["npm ci", "npm run typecheck", "npm test"]
+    verifyTimeoutMinutes: 20
+  - name: web
+    github: your-org/web
+    about: "React web app that customers use."
+    labels: [Frontend]
+    verify: []
+    staging:
+      enabled: false
+      kind: frontend
+      baseUrl: https://dev.example.com
+      beforeMerge: true
+      afterMerge: true
+      smokeCommand: ""
+      devCommand: ""
+      needsLogin: true
+      previewCheckName: ""
+      previewDomain: ""
+      notes: ""
+      secrets: []
+
+excludedRepos:
+  - name: infra
+    labels: [Infra]
+    reason: deploy files are changed by hand
+
+myTicketRepos: []

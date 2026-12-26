@@ -1,0 +1,16 @@
+node_modules
+.env
+.env.*
+!.env.example
+.worker-state
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store
+coverage
+
+/worker.config.yml
+/worker.rules.yml
+/guidelines/
+/private/

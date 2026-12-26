@@ -1,0 +1,1935 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Foreman</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main" id="skip">Skip to content</a>
+
+  <div class="shell" id="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" id="brand-home" class="brand" aria-label="Foreman home">
+          <span class="mark" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true">
+              <path d="M4.5 3.5H15.5V6.7H8.2V9.3H14.2V12.4H8.2V16.5H4.5V3.5Z" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="wordmark">Foreman</span>
+        </button>
+        <span id="duty" class="duty"><span class="pulse" aria-hidden="true"></span><span id="duty-text">Loading</span></span>
+
+        <nav class="nav" aria-label="Primary">
+          <button type="button" id="nav-today" class="nav-btn on" data-page="today" aria-current="page">Today<span id="today-badge" class="badge warn"></span></button>
+          <button type="button" id="nav-tickets" class="nav-btn" data-page="tickets">My tickets</button>
+          <button type="button" id="nav-runs" class="nav-btn" data-page="runs">Runs</button>
+          <button type="button" id="nav-activity" class="nav-btn" data-page="activity">Activity</button>
+          <button type="button" id="nav-analytics" class="nav-btn" data-page="analytics">Analytics</button>
+          <button type="button" id="nav-analyzer" class="nav-btn" data-page="analyzer">Analyzer<span id="analyzer-badge" class="badge"></span></button>
+          <button type="button" id="nav-architecture" class="nav-btn" data-page="architecture">Architecture</button>
+          <button type="button" id="nav-rules" class="nav-btn" data-page="rules">Rules</button>
+          <button type="button" id="nav-settings" class="nav-btn" data-page="settings">Settings</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="budget" role="group" aria-label="Today against the limits">
+          <div class="gauge" id="g-spend"><span class="g-label">Spend</span><span class="g-value"></span><span class="g-track"><span class="g-fill"></span></span></div>
+          <div class="gauge" id="g-runs"><span class="g-label">Runs</span><span class="g-value"></span><span class="g-track"><span class="g-fill"></span></span></div>
+          <div class="gauge" id="g-fail"><span class="g-label">Fails</span><span class="g-value"></span><span class="g-track"><span class="g-fill"></span></span></div>
+        </div>
+
+        <button type="button" id="team" class="team-chip" title="Open model settings"></button>
+
+        <div class="controls">
+          <button id="theme-toggle" type="button" class="ghost small theme-btn" title="Switch light / dark theme" aria-label="Switch theme">
+            <span id="theme-icon" aria-hidden="true">☀</span>
+          </button>
+
+          <div class="token-wrap" id="token-wrap">
+            <button id="token-toggle" type="button" class="ghost small" aria-expanded="false" aria-controls="token-pop">Unlock</button>
+            <button id="token-change" type="button" class="ghost small lock" hidden title="Change dashboard token">Unlocked</button>
+            <div id="token-pop" class="token-pop" hidden>
+              <p class="token-pop-title">Unlock dashboard controls</p>
+              <p class="token-pop-sub">Controls stay unlocked in this tab only.</p>
+              <p class="token-pop-sub">Your token is <code>DASHBOARD_TOKEN</code> in the <code>.env</code> file. If that is empty, use <code>FOREMAN_DB_KEY</code>.</p>
+              <form id="token-form" class="token-form">
+                <label for="token" class="sr-only">Dashboard token</label>
+                <input id="token" type="password" placeholder="Dashboard token" autocomplete="off">
+                <button type="submit" class="primary small">Unlock</button>
+              </form>
+            </div>
+          </div>
+
+          <button id="open-start" type="button" class="primary small" hidden>Start run</button>
+          <button id="halt" class="kill small" type="button"><span class="kill-icon" aria-hidden="true"></span>Stop all</button>
+          <button id="resume" class="go small" type="button" hidden>Resume</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="alerts" id="alerts">
+      <div id="banner" class="banner halted" hidden>
+        <span id="banner-text"></span>
+        <button id="banner-resume" type="button" class="go small" hidden>Resume</button>
+      </div>
+      <div id="problem" class="banner problem" role="alert" hidden></div>
+      <div id="notice" class="notice" role="status"></div>
+    </div>
+
+    <div class="workspace" id="workspace">
+      <aside class="side" id="sidebar" aria-label="Runs navigation">
+        <div class="side-top">
+          <div class="search">
+            <input id="run-search" type="search" maxlength="200" placeholder="Search tickets, repos, notes..." aria-label="Search all runs" autocomplete="off">
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+
+          <button type="button" id="need-you" class="need-you" hidden><span id="need-you-text"></span><span aria-hidden="true">→</span></button>
+
+          <section id="queue-box" class="queue-box" aria-labelledby="queue-title">
+            <div class="side-head">
+              <h2 id="queue-title">Queue</h2>
+              <span id="queue-slots" class="queue-slots"></span>
+              <span id="queue-count" class="badge" hidden></span>
+            </div>
+            <ol id="queue-list" class="queue-list" hidden></ol>
+          </section>
+
+          <div class="side-head runs-head">
+            <h2 id="runs-title">Runs</h2>
+            <div id="filters" class="filters" role="group" aria-label="Filter runs">
+              <button type="button" data-filter="all" class="on" aria-pressed="true">All</button>
+              <button type="button" data-filter="running" aria-pressed="false">Live</button>
+              <button type="button" data-filter="review" aria-pressed="false">Review</button>
+              <button type="button" data-filter="merged" aria-pressed="false">Merged</button>
+              <button type="button" data-filter="question" aria-pressed="false">Asked</button>
+              <button type="button" data-filter="failed" aria-pressed="false">Failed</button>
+              <button type="button" data-filter="qa" aria-pressed="false" hidden>After merge</button>
+            </div>
+          </div>
+          <p id="search-note" class="search-note" hidden></p>
+        </div>
+
+        <div class="side-scroll">
+          <div id="runs" class="run-groups"></div>
+          <p id="no-runs" class="calm empty-side" hidden>No runs yet.</p>
+        </div>
+
+        <footer class="side-foot" id="side-foot">
+          <div id="up-next" class="foot-sched" hidden>
+            <div class="foot-sched-top">
+              <span class="foot-k">Schedule</span>
+              <span id="up-next-mode" class="foot-mode"></span>
+              <div class="foot-sched-actions">
+                <button id="sched-run-now" type="button" class="foot-btn" title="Run check and auto-pick pass now">Run now</button>
+                <button id="sched-open" type="button" class="foot-btn" title="Customize schedule">Edit</button>
+              </div>
+            </div>
+            <div id="up-next-text" class="foot-v"></div>
+            <div id="up-next-watch" class="foot-v foot-sub" hidden></div>
+          </div>
+          <div id="supervisor-line" class="foot-row" hidden><span class="foot-k">Supervisor</span><span id="supervisor-text" class="foot-v"></span></div>
+        </footer>
+      </aside>
+
+      <main id="main" class="main" tabindex="-1">
+        <section id="page-today" class="page td">
+          <header class="td-head">
+            <div>
+              <h1 id="td-headline">Loading</h1>
+              <p id="td-sub" class="calm"></p>
+            </div>
+            <div class="td-head-actions">
+              <button id="td-jump" type="button" class="ghost small">Jump to <kbd>⌘K</kbd></button>
+              <button id="td-check" type="button" class="ghost small">Check PRs now</button>
+            </div>
+          </header>
+
+          <section id="td-setup" class="panel td-setup" aria-labelledby="td-setup-title" hidden>
+            <div class="panel-head">
+              <h2 id="td-setup-title" tabindex="-1">Get started</h2>
+              <span id="td-setup-progress" class="soft"></span>
+            </div>
+            <div id="td-setup-body" class="td-setup-body"></div>
+            <div class="td-actions">
+              <span id="td-setup-start" class="td-setup-start"></span>
+              <button id="td-setup-check" type="button" class="ghost small">Check my setup</button>
+            </div>
+            <div id="td-setup-result" class="td-setup-result" aria-live="polite"></div>
+          </section>
+
+          <div class="td-cols">
+            <section aria-labelledby="td-attention-title">
+              <div class="td-section-head">
+                <h2 id="td-attention-title">Needs you</h2>
+                <button id="td-snoozed" type="button" class="ghost small" aria-expanded="false" hidden></button>
+              </div>
+              <ol id="td-attention" class="td-list"></ol>
+            </section>
+
+            <div class="td-side">
+              <section class="panel" aria-labelledby="td-live-title">
+                <div class="panel-head"><h2 id="td-live-title">Running now</h2><span id="td-slots" class="soft"></span></div>
+                <ol id="td-live" class="td-live-list"></ol>
+              </section>
+              <section class="panel" aria-labelledby="td-out-title">
+                <div class="panel-head"><h2 id="td-out-title">Last 14 days</h2></div>
+                <dl id="td-tiles" class="td-tiles"></dl>
+                <div id="td-charts" class="td-charts"></div>
+                <details class="td-table-wrap"><summary>Show as a table</summary><table id="td-table"></table></details>
+              </section>
+            </div>
+          </div>
+
+          <section aria-labelledby="td-board-title">
+            <div class="td-section-head"><h2 id="td-board-title">Where every ticket is</h2></div>
+            <div id="td-board" class="td-board"></div>
+          </section>
+        </section>
+
+        <section id="page-analytics" class="page an" hidden>
+          <header class="an-head">
+            <div>
+              <h1>Analytics</h1>
+              <p id="an-sub" class="calm"></p>
+            </div>
+            <div class="an-filters">
+              <div id="an-range" class="an-range" role="group" aria-label="Time range">
+                <button type="button" data-days="7" aria-pressed="false">7 days</button>
+                <button type="button" data-days="14" aria-pressed="false">14 days</button>
+                <button type="button" data-days="30" aria-pressed="false">30 days</button>
+                <button type="button" data-days="90" aria-pressed="false">90 days</button>
+                <button type="button" data-days="0" aria-pressed="false">All time</button>
+              </div>
+              <select id="an-repo" aria-label="Repo"><option value="">All repos</option></select>
+              <button id="an-refresh" type="button" class="ghost small">Refresh</button>
+            </div>
+          </header>
+
+          <p id="an-growing" class="an-growing" hidden>Foreman loads older pull requests a few at a time, so these numbers will grow.</p>
+          <div id="an-error" class="an-error" role="alert" hidden>
+            <span id="an-error-text"></span>
+            <button id="an-retry" type="button" class="ghost small">Retry</button>
+          </div>
+          <p id="an-loading" class="an-loading" role="status" hidden>Loading figures</p>
+
+          <div id="an-body" hidden>
+            <div id="an-tiles" class="an-tiles"></div>
+
+            <nav id="an-jump" class="an-jump" aria-label="Sections on this page">
+              <button type="button" data-target="an-sec-reviews">Review comments</button>
+              <button type="button" data-target="an-sec-github">GitHub</button>
+              <button type="button" data-target="an-sec-agent">Agent</button>
+              <button type="button" data-target="an-sec-process">Process</button>
+              <button type="button" data-target="an-sec-tickets">Tickets</button>
+            </nav>
+
+            <section id="an-sec-reviews" class="an-section" aria-labelledby="an-reviews-title">
+              <h2 id="an-reviews-title">Review comments</h2>
+              <div id="an-reviews" class="an-stack"></div>
+            </section>
+
+            <section id="an-sec-github" class="an-section" aria-labelledby="an-github-title">
+              <h2 id="an-github-title">GitHub</h2>
+              <div id="an-github" class="an-stack"></div>
+            </section>
+
+            <section id="an-sec-agent" class="an-section" aria-labelledby="an-agent-title">
+              <h2 id="an-agent-title">Agent</h2>
+              <div id="an-agent" class="an-stack"></div>
+            </section>
+
+            <section id="an-sec-process" class="an-section" aria-labelledby="an-process-title">
+              <h2 id="an-process-title">Process</h2>
+              <div id="an-process" class="an-stack"></div>
+            </section>
+
+            <section id="an-sec-tickets" class="an-section" aria-labelledby="an-tickets-title">
+              <div class="an-section-head">
+                <h2 id="an-tickets-title">Tickets</h2>
+                <button id="an-csv" type="button" class="ghost small">Download CSV</button>
+              </div>
+              <div id="an-tickets" class="an-stack"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="page-runs" class="page" hidden>
+          <button type="button" id="mobile-back" class="ghost small mobile-back" hidden>← All runs</button>
+
+          <div id="detail-empty" class="placeholder">
+            <div class="placeholder-mark" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="22" height="22" fill="none">
+                <path d="M4.5 3.5H15.5V6.7H8.2V9.3H14.2V12.4H8.2V16.5H4.5V3.5Z" fill="currentColor"/>
+              </svg>
+            </div>
+            <p class="big">Select a run to inspect</p>
+            <p class="calm">Track every ticket from discovery to merge: live PR blockers, multi-repo Q&amp;A, staging verification, and outbound approvals in one place.</p>
+            <div class="placeholder-hints">
+              <span class="ph-chip"><kbd>/</kbd> Search runs</span>
+              <span class="ph-chip">Live PR checklist</span>
+              <span class="ph-chip">Multi-repo chat &amp; rework</span>
+            </div>
+          </div>
+
+          <article id="detail" class="rd" hidden>
+            <header id="d-hero" class="rd-head">
+              <div class="rd-top">
+                <div class="rd-ident">
+                  <span id="d-state" class="status-pill"></span>
+                  <h1 id="d-ticket" class="rd-ticket"></h1>
+                  <a id="d-linear-link" class="rd-linear-link" target="_blank" rel="noopener noreferrer" hidden>Linear ↗</a>
+                  <span id="d-kind" class="rd-kind"></span>
+                  <div id="d-repos" class="rd-repos"></div>
+                </div>
+                <div class="rd-actions">
+                  <div id="d-linear-ctrl" class="rd-linear-ctrl">
+                    <span class="rd-linear-label">Status</span>
+                    <select id="d-linear-status" class="linear-status-select" aria-label="Linear ticket status"></select>
+                    <span class="rd-linear-sep" aria-hidden="true"></span>
+                    <span class="rd-linear-label">Assignee</span>
+                    <select id="d-linear-assignee" class="linear-status-select linear-assignee-select" aria-label="Linear ticket assignee"></select>
+                    <button id="d-linear-refresh" type="button" class="ghost small rd-linear-refresh" title="Refresh Linear status & assignee" aria-label="Refresh Linear status and assignee">↻</button>
+                    <span id="d-linear-saving" class="rd-linear-saving" hidden></span>
+                  </div>
+                  <div id="d-run-status-wrap" class="rd-linear-ctrl rd-run-ctrl" hidden>
+                    <span class="rd-linear-label">Run</span>
+                    <select id="d-run-status" class="linear-status-select" aria-label="Foreman run status">
+                      <option value="done">Done (Resolved)</option>
+                      <option value="review">In review</option>
+                      <option value="stopped">Stopped</option>
+                      <option value="failed">Failed</option>
+                    </select>
+                  </div>
+                  <button id="d-resolve" class="go small" type="button" hidden>✓ Resolve</button>
+                  <button id="d-retry" class="primary small" type="button" hidden>Retry run</button>
+                  <a id="d-capture" class="button ghost small" download>Transcript .md</a>
+                  <button id="d-stop" class="kill small" type="button" hidden><span class="kill-icon" aria-hidden="true"></span><span id="d-stop-text">Stop run</span></button>
+                </div>
+              </div>
+
+              <div id="d-ticket-bar" class="rd-ticket-bar" hidden>
+                <p id="d-ticket-title" class="rd-ticket-title"></p>
+                <div id="d-ticket-meta" class="rd-ticket-meta"></div>
+              </div>
+
+              <p id="d-next" class="rd-next" hidden><strong>Next</strong><span id="d-next-text"></span></p>
+              <p id="d-outcome" class="rd-outcome"></p>
+              <p id="d-reason" class="rd-reason" hidden></p>
+
+              <dl class="rd-metrics">
+                <div class="metric">
+                  <dt>Total cost</dt>
+                  <dd><b id="d-cost"></b><span id="d-cost-sub" class="metric-sub"></span></dd>
+                </div>
+                <div class="metric">
+                  <dt>Active time</dt>
+                  <dd><b id="d-took"></b><span id="d-took-sub" class="metric-sub"></span></dd>
+                </div>
+                <div class="metric">
+                  <dt>Agent steps</dt>
+                  <dd><b id="d-step-count"></b><span id="d-step-sub" class="metric-sub"></span></dd>
+                </div>
+                <div class="metric">
+                  <dt>Started</dt>
+                  <dd><b id="d-started"></b><span id="d-owner-sub" class="metric-sub mono"></span></dd>
+                </div>
+              </dl>
+
+              <div id="d-prs" class="rd-prs" hidden></div>
+
+              <ol id="d-steps" class="rd-track" aria-label="Run progress"></ol>
+            </header>
+
+            <section id="d-asks" class="asks" hidden aria-label="Waiting on you"></section>
+
+            <section id="d-left" class="panel panel-blockers" hidden aria-labelledby="d-left-title">
+              <div class="panel-head">
+                <div class="panel-title-wrap">
+                  <h2 id="d-left-title">Merge checklist</h2>
+                  <span id="d-left-note" class="pill"></span>
+                </div>
+                <span id="d-left-paused" class="paused-note" hidden>Paused while Foreman is stopped · Press Resume to refresh</span>
+              </div>
+              <div id="d-left-prs" class="pr-checks"></div>
+              <p id="d-no-left" class="calm" hidden>Waiting for the watcher's next pass to inspect CI checks and review threads.</p>
+            </section>
+
+            <div class="rd-tabs" role="tablist" aria-label="Run sections">
+              <button type="button" role="tab" id="rt-timeline" data-rtab="timeline" aria-selected="true" aria-controls="rp-timeline" class="on">Timeline<span id="rt-timeline-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-chat" data-rtab="chat" aria-selected="false" aria-controls="rp-chat">Chat<span id="rt-chat-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-staging" data-rtab="staging" aria-selected="false" aria-controls="rp-staging">Staging<span id="rt-staging-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-comms" data-rtab="comms" aria-selected="false" aria-controls="rp-comms">Comms<span id="rt-comms-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-overview" data-rtab="overview" aria-selected="false" aria-controls="rp-overview">Summary &amp; Decisions<span id="rt-overview-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-supervisor" data-rtab="supervisor" aria-selected="false" aria-controls="rp-supervisor">Supervisor<span id="rt-supervisor-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-rules" data-rtab="rules" aria-selected="false" aria-controls="rp-rules">Rules<span id="rt-rules-n" class="tab-n"></span></button>
+              <button type="button" role="tab" id="rt-coord" data-rtab="coord" aria-selected="false" aria-controls="rp-coord" hidden>Cross-review<span id="rt-coord-n" class="tab-n"></span></button>
+            </div>
+
+            <section id="rp-timeline" class="rd-pane" role="tabpanel" aria-labelledby="rt-timeline">
+              <div class="tl-bar">
+                <div id="tl-pr-filters" class="pill-group" role="group" aria-label="Filter timeline by pull request" hidden></div>
+                <span id="d-history-note" class="calm"></span>
+                <button type="button" id="tl-toggle-all" class="ghost small">Expand all</button>
+              </div>
+              <ol id="d-history-list" class="timeline"></ol>
+            </section>
+
+            <section id="rp-chat" class="rd-pane" role="tabpanel" aria-labelledby="rt-chat" hidden>
+              <section class="panel chat-shell" aria-label="Ticket agent chat">
+                <div id="chat-feed" class="chat-feed"></div>
+                <div id="chat-empty" class="chat-empty calm">
+                  Ask the agent about its code changes, request a rework &amp; push on the open PR, or run a live staging browser test.
+                </div>
+                <div id="chat-busy" class="chat-busy" hidden>
+                  <span class="chat-spinner" aria-hidden="true"></span>
+                  <span id="chat-busy-text">Agent is working...</span>
+                </div>
+                <div id="chat-composer" class="chat-composer mode-ask">
+                  <div class="chat-composer-top">
+                    <div class="chat-mode-bar" role="radiogroup" aria-label="Chat mode">
+                      <button type="button" class="chat-mode-btn on" data-cmode="ask" aria-pressed="true"><span class="chat-mode-dot is-ask" aria-hidden="true"></span>Ask</button>
+                      <button type="button" class="chat-mode-btn" data-cmode="rework" aria-pressed="false"><span class="chat-mode-dot is-rework" aria-hidden="true"></span>Rework &amp; push</button>
+                      <button type="button" class="chat-mode-btn" data-cmode="staging" aria-pressed="false"><span class="chat-mode-dot is-staging" aria-hidden="true"></span>Test on staging</button>
+                    </div>
+                    <span id="chat-lock-inline" class="chat-lock-inline" hidden>
+                      <span>Read-only</span>
+                      <button type="button" id="chat-unlock-btn" class="ghost small">Unlock</button>
+                    </span>
+                  </div>
+                  <div class="chat-box">
+                    <textarea id="chat-input" class="chat-input" rows="3" placeholder="Ask a question about this ticket's changes..."></textarea>
+                    <div class="chat-box-foot">
+                      <span id="chat-mode-hint" class="chat-mode-hint">Read-only: inspects code and diff without editing files.</span>
+                      <div class="chat-send-group">
+                        <kbd class="chat-kbd">⌘↵</kbd>
+                        <button type="button" id="chat-send" class="primary small chat-send-btn">Ask</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div id="chat-err" class="rules-result bad" role="status" hidden></div>
+                </div>
+              </section>
+            </section>
+
+            <section id="rp-staging" class="rd-pane" role="tabpanel" aria-labelledby="rt-staging" hidden>
+              <section class="panel" aria-labelledby="stg-title">
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="stg-title">Staging verification</h3>
+                    <span id="stg-badge" class="pill"></span>
+                  </div>
+                  <button type="button" id="stg-run-now" class="primary small">Run staging check</button>
+                </div>
+                <p class="calm">PRs in repos with staging turned on are tested on a local dev server or their preview link before merge, and on your staging URL after merge.</p>
+                <div id="stg-list" class="stg-list"></div>
+                <p id="stg-empty" class="calm empty-state" hidden>No staging checks recorded for this ticket yet. Configure staging credentials in Settings &rarr; Keys &amp; Vault.</p>
+              </section>
+            </section>
+
+            <section id="rp-comms" class="rd-pane" role="tabpanel" aria-labelledby="rt-comms" hidden>
+              <section class="panel" aria-labelledby="comms-title">
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="comms-title">Third-party communications</h3>
+                    <span id="comms-badge" class="pill"></span>
+                  </div>
+                  <div id="comms-filters" class="pill-group" role="group" aria-label="Filter communications by platform">
+                    <button type="button" class="pill-btn on" data-cplat="all">All</button>
+                    <button type="button" class="pill-btn" data-cplat="pending">Pending</button>
+                    <button type="button" class="pill-btn" data-cplat="github">GitHub</button>
+                    <button type="button" class="pill-btn" data-cplat="linear">Linear</button>
+                    <button type="button" class="pill-btn" data-cplat="slack">Slack</button>
+                  </div>
+                </div>
+                <p class="calm">Every PR description, comment, review reply, status change, and notification Foreman sent to GitHub, Linear, or Slack for this ticket.</p>
+                <div id="comms-list" class="comms-list"></div>
+                <p id="comms-empty" class="calm empty-state" hidden>No third-party communications recorded for this ticket yet.</p>
+              </section>
+            </section>
+
+            <section id="rp-overview" class="rd-pane" role="tabpanel" aria-labelledby="rt-overview" hidden>
+              <div class="briefs-grid">
+                <figure class="panel brief">
+                  <figcaption>Initial understanding</figcaption>
+                  <blockquote id="d-understanding"></blockquote>
+                </figure>
+                <figure class="panel brief">
+                  <figcaption>Goal of the change</figcaption>
+                  <blockquote id="d-purpose"></blockquote>
+                </figure>
+              </div>
+
+              <div id="d-latest-focus" class="panel focus-note" hidden>
+                <h3>Latest follow-up focus</h3>
+                <p id="d-latest-focus-text"></p>
+              </div>
+
+              <section id="d-audit" class="panel" aria-labelledby="d-audit-title" hidden>
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="d-audit-title">Final review</h3>
+                    <span id="d-audit-verdict" class="tag"></span>
+                    <span id="d-audit-risk" class="tag"></span>
+                  </div>
+                </div>
+                <div id="d-audit-body" class="audit-body"></div>
+              </section>
+
+              <section class="panel" aria-labelledby="d-models-title">
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="d-models-title">Models by phase</h3>
+                    <span id="d-models-count" class="pill"></span>
+                  </div>
+                </div>
+                <p class="calm">Which model and effort level handled each stage of this ticket (planning, coding, review, staging, chat).</p>
+                <div id="d-model-phases" class="model-phase-list"></div>
+                <p id="d-no-model-phases" class="calm empty-state" hidden>No phase model records captured for this ticket yet.</p>
+              </section>
+
+              <section class="panel" aria-labelledby="d-decisions-title">
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="d-decisions-title">Decisions &amp; notes</h3>
+                    <span id="d-decision-count" class="pill"></span>
+                  </div>
+                </div>
+                <div id="d-decisions" class="decision-groups"></div>
+                <p id="d-no-decisions" class="calm empty-state" hidden>No decisions logged yet.</p>
+              </section>
+
+              <section class="panel" aria-labelledby="d-signoff-title">
+                <div class="panel-head">
+                  <h3 id="d-signoff-title">Sign-off &amp; context</h3>
+                </div>
+                <ol id="d-signoff" class="signoff"></ol>
+                <p id="d-no-signoff" class="calm empty-state" hidden>No approvals, answers, or ticket notes yet.</p>
+              </section>
+            </section>
+
+            <section id="rp-supervisor" class="rd-pane" role="tabpanel" aria-labelledby="rt-supervisor" hidden>
+              <div id="d-findings" class="super-wrap"></div>
+            </section>
+
+            <section id="rp-rules" class="rd-pane" role="tabpanel" aria-labelledby="rt-rules" hidden>
+              <section class="panel" aria-labelledby="tr-title">
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="tr-title">Ticket rules</h3>
+                    <span id="tr-badge" class="pill"></span>
+                    <span id="tr-file" class="soft"></span>
+                  </div>
+                  <div class="rulebook-actions">
+                    <button id="tr-reset" type="button" class="ghost small" hidden>Reset to global</button>
+                    <button id="tr-reload" type="button" class="ghost small">Reload</button>
+                    <button id="tr-check" type="button" class="ghost small">Check</button>
+                    <button id="tr-save" type="button" class="go small" disabled>Save for ticket</button>
+                  </div>
+                </div>
+                <p id="tr-hint" class="calm"></p>
+                <p class="calm">Daily spend, daily runs, the failure stop and run slots are shared by all tickets, so they always come from the global rules.</p>
+                <div id="tr-diffs" class="tr-diffs" hidden>
+                  <h4>Differs from global rules</h4>
+                  <ul id="tr-diff-list"></ul>
+                </div>
+                <textarea id="tr-text" class="rules-text" spellcheck="false" autocomplete="off" aria-label="Ticket rule book YAML"></textarea>
+                <div id="tr-result" class="rules-result" role="status" hidden></div>
+              </section>
+            </section>
+
+            <section id="rp-coord" class="rd-pane" role="tabpanel" aria-labelledby="rt-coord" hidden>
+              <section class="panel" aria-labelledby="d-coord-title">
+                <div class="panel-head">
+                  <div class="panel-title-wrap">
+                    <h3 id="d-coord-title">Cross-review coordination</h3>
+                    <span id="d-coord-count" class="pill"></span>
+                  </div>
+                </div>
+                <div id="d-coord-team" class="team"></div>
+                <ol id="d-coord-feed" class="coord-feed"></ol>
+                <p id="d-no-coord" class="calm" hidden>The reviewer reads the change once checks pass. Findings and replies show here.</p>
+              </section>
+            </section>
+          </article>
+        </section>
+
+        <section id="page-tickets" class="page narrow-page" hidden aria-labelledby="mt-title">
+          <div class="page-head">
+            <div>
+              <h1 id="mt-title">My tickets</h1>
+              <p id="mt-sub" class="calm"></p>
+            </div>
+            <div class="mt-tools">
+              <button type="button" id="mt-cancel" class="ghost small" hidden>Cancel waiting</button>
+              <button type="button" id="mt-refresh" class="ghost small">Refresh</button>
+              <button type="button" id="mt-check-all" class="primary small" disabled>Check tickets</button>
+            </div>
+          </div>
+          <p id="mt-err" class="mt-error" role="alert" hidden></p>
+          <p id="mt-status" class="mt-status" role="status" hidden></p>
+          <div id="mt-inbox" class="mt-inbox" hidden>
+            <div class="mt-side">
+              <div class="mt-search">
+                <input id="mt-search" type="search" maxlength="200" placeholder="Search by ID, title, label or repo" aria-label="Search my tickets" autocomplete="off">
+                <p id="mt-found" role="status" hidden></p>
+              </div>
+              <nav id="mt-list" class="mt-groups" aria-label="Tickets by what they need"></nav>
+            </div>
+            <div class="mt-main">
+              <button type="button" id="mt-back" class="ghost small mt-back">Back to the list</button>
+              <article id="mt-detail" class="mt-detail"></article>
+            </div>
+          </div>
+        </section>
+
+        <section id="page-activity" class="page narrow-page" hidden aria-labelledby="act-title">
+          <div class="page-head">
+            <div>
+              <h1 id="act-title">Activity log</h1>
+              <p class="calm">Live stream of daemon passes, PR checks, agent runs, and third-party communications.</p>
+            </div>
+            <div class="act-tools">
+              <div class="pill-group act-subtabs" role="tablist" aria-label="Activity view">
+                <button type="button" id="act-tab-events" class="pill-btn on" role="tab" aria-selected="true">System events</button>
+                <button type="button" id="act-tab-comms" class="pill-btn" role="tab" aria-selected="false">Third-party comms</button>
+              </div>
+              <label id="hide-halted-wrap" class="toggle-chip">
+                <input id="hide-halted" type="checkbox" checked>
+                <span>Hide halted ticks</span>
+                <span id="halted-hidden-count" class="pill"></span>
+              </label>
+              <select id="global-comms-status" class="start-filter" aria-label="Filter communications status" hidden>
+                <option value="">All statuses</option>
+                <option value="pending">Pending approval</option>
+                <option value="sent">Sent</option>
+                <option value="rejected">Rejected</option>
+              </select>
+              <select id="global-comms-plat" class="start-filter" aria-label="Filter communications platform" hidden>
+                <option value="">All platforms</option>
+                <option value="github">GitHub</option>
+                <option value="linear">Linear</option>
+                <option value="slack">Slack</option>
+                <option value="email">Email</option>
+              </select>
+              <input id="log-filter" type="search" placeholder="Filter by ticket, run, or text..." aria-label="Filter activity">
+            </div>
+          </div>
+          <ol id="feed" class="console tall"></ol>
+          <div id="global-comms-wrap" class="comms-list" hidden></div>
+          <p id="global-comms-empty" class="calm empty-state" hidden>No third-party communications recorded yet.</p>
+        </section>
+
+        <section id="page-analyzer" class="page narrow-page" hidden aria-labelledby="az-title">
+          <div class="page-head">
+            <div>
+              <h1 id="az-title">Analyzer</h1>
+              <p class="calm">Watches live runs, reviews completed runs, and turns repeated mistakes into lessons.</p>
+            </div>
+          </div>
+
+          <section id="az-hero" class="az-hero idle" aria-label="What the analyzer is doing now">
+            <div class="az-now" aria-live="polite">
+              <span id="az-state" class="status-pill">Loading</span>
+              <h2 id="az-headline">Loading</h2>
+              <p id="az-sub" class="calm"></p>
+            </div>
+            <dl class="az-today">
+              <div class="az-stat">
+                <dt>Reviews today</dt>
+                <dd><b id="az-reviews">0</b><small id="az-reviews-max"></small><span class="az-meter"><i id="az-reviews-bar"></i></span></dd>
+              </div>
+              <div class="az-stat">
+                <dt>Live checks today</dt>
+                <dd><b id="az-checks-n">0</b><small id="az-checks-max"></small><span class="az-meter"><i id="az-checks-bar"></i></span></dd>
+              </div>
+              <div class="az-stat">
+                <dt>Supervisor spend</dt>
+                <dd><b id="az-cost">$0.00</b><span class="az-note">today</span></dd>
+              </div>
+            </dl>
+          </section>
+
+          <ol class="az-loop" aria-label="How it learns">
+            <li id="az-step-watch" class="az-step">
+              <div class="az-step-head"><span class="az-step-name">1. Watch</span></div>
+              <p class="az-figure"><b id="az-n-watch">0</b><span id="az-u-watch">live checks</span></p>
+              <p id="az-c-watch" class="az-cap"></p>
+            </li>
+            <li id="az-step-review" class="az-step">
+              <div class="az-step-head"><span class="az-step-name">2. Review</span></div>
+              <p class="az-figure"><b id="az-n-review">0</b><span id="az-u-review">runs reviewed</span></p>
+              <p id="az-c-review" class="az-cap"></p>
+            </li>
+            <li id="az-step-learn" class="az-step">
+              <div class="az-step-head"><span class="az-step-name">3. Learn</span><span id="az-flag-learn" class="badge warn" hidden>Needs you</span></div>
+              <p class="az-figure"><b id="az-n-learn">0</b><span id="az-u-learn">lessons waiting</span></p>
+              <p id="az-c-learn" class="az-cap"></p>
+            </li>
+            <li id="az-step-apply" class="az-step">
+              <div class="az-step-head"><span class="az-step-name">4. Apply</span></div>
+              <p class="az-figure"><b id="az-n-apply">0</b><span id="az-u-apply">lessons in use</span></p>
+              <p id="az-c-apply" class="az-cap"></p>
+            </li>
+          </ol>
+
+          <section class="az-section" aria-labelledby="az-learned-title">
+            <div class="az-head">
+              <h2 id="az-learned-title">Lessons</h2>
+              <span id="az-learned-note" class="calm"></span>
+            </div>
+            <div id="az-lessons"></div>
+          </section>
+
+          <div class="az-cols">
+            <section class="az-section" aria-labelledby="az-did-title">
+              <div class="az-head">
+                <h2 id="az-did-title">Recent reviews</h2>
+                <span id="az-did-note" class="calm"></span>
+              </div>
+              <ol id="az-reviews-list" class="az-timeline"></ol>
+            </section>
+            <div class="az-side">
+              <section id="az-setup-box" class="az-section" aria-labelledby="az-setup-title" hidden>
+                <div class="az-head">
+                  <h2 id="az-setup-title">Setup issues</h2>
+                  <span id="az-setup-note" class="calm"></span>
+                </div>
+                <div class="az-setup">
+                  <p class="az-setup-lede">Environment or repo configuration gaps flagged during reviews.</p>
+                  <ul id="az-setup-list" class="az-setup-list"></ul>
+                </div>
+              </section>
+              <section class="az-section" aria-labelledby="az-checks-title">
+                <div class="az-head">
+                  <h2 id="az-checks-title">Live checks</h2>
+                  <span id="az-checks-note" class="calm"></span>
+                </div>
+                <ul id="az-checks" class="az-checks"></ul>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="page-architecture" class="page narrow-page" hidden aria-labelledby="arch-page-title">
+          <div class="page-head">
+            <div>
+              <h1 id="arch-page-title">Repository Architecture</h1>
+              <p class="calm">Stored in SQLite and refreshed automatically as repos evolve. Agents follow existing patterns first; improvement suggestions stay advisory until adopted.</p>
+            </div>
+            <div class="rulebook-actions">
+              <button id="arch-reload" type="button" class="ghost small">Refresh</button>
+              <button id="arch-analyze" type="button" class="primary small" disabled>Analyze repo</button>
+            </div>
+          </div>
+
+          <div id="arch-result" class="rules-result" role="status" hidden></div>
+          <div id="arch-repos" class="arch-repo-bar" role="tablist" aria-label="Repositories"></div>
+
+          <div id="arch-empty" class="panel arch-empty-card" hidden>
+            <h2 id="arch-empty-title">Not mapped yet</h2>
+            <p class="calm">Click <strong>Analyze repo</strong> above to inspect this repository's filesystem, generate a visual architecture diagram, map its database &amp; coding patterns, and collect advisory suggestions. Maps also build automatically on the first ticket run.</p>
+          </div>
+
+          <div id="arch-content" class="arch-content" hidden>
+            <div class="arch-meta-strip">
+              <span id="arch-meta-repo" class="tid"></span>
+              <span id="arch-meta-sha" class="pill"></span>
+              <span id="arch-meta-ver" class="pill"></span>
+              <span id="arch-meta-time" class="calm"></span>
+            </div>
+
+            <div class="rd-tabs arch-tabs" role="tablist" aria-label="Architecture sections">
+              <button type="button" class="on" data-atab="overview" role="tab" aria-selected="true">Diagram &amp; Overview</button>
+              <button type="button" data-atab="database" role="tab" aria-selected="false">Database &amp; Data</button>
+              <button type="button" data-atab="patterns" role="tab" aria-selected="false">Coding Patterns</button>
+              <button type="button" data-atab="suggestions" role="tab" aria-selected="false">Suggestions <span id="arch-sug-count" class="tab-n"></span></button>
+              <button type="button" data-atab="context" role="tab" aria-selected="false">Old context <span id="arch-ctx-count" class="tab-n"></span></button>
+            </div>
+
+            <div id="arch-pane-overview" class="st-pane">
+              <section id="arch-diagram-card" class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Architecture &amp; Filesystem Diagram</h2>
+                    <p class="calm">Visual map of directories, modules, data flow, and external services.</p>
+                  </div>
+                  <div class="arch-diagram-tools">
+                    <div id="arch-zoom-bar" class="pill-group" role="group" aria-label="Diagram zoom" hidden>
+                      <button type="button" id="arch-zoom-out" class="pill-btn" aria-label="Zoom out">−</button>
+                      <button type="button" id="arch-zoom-fit" class="pill-btn on">Fit</button>
+                      <button type="button" id="arch-zoom-100" class="pill-btn">100%</button>
+                      <button type="button" id="arch-zoom-in" class="pill-btn" aria-label="Zoom in">+</button>
+                    </div>
+                    <a id="arch-diagram-open" class="ghost button small" target="_blank" rel="noopener noreferrer" hidden>Open SVG ↗</a>
+                  </div>
+                </div>
+                <div id="arch-diagram-wrap" class="arch-diagram-wrap"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h2>System Overview</h2></div>
+                <div id="arch-overview-md" class="md-view"></div>
+              </section>
+              <section id="arch-structure-card" class="panel" hidden>
+                <div class="panel-head"><h2>Filesystem &amp; Flows</h2></div>
+                <div id="arch-structure-md" class="md-view"></div>
+              </section>
+            </div>
+
+            <div id="arch-pane-database" class="st-pane" hidden>
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Database, Schemas &amp; Data Layer</h2>
+                    <p class="calm">Tables, models, migrations, indexes, relations, caches, and API contracts.</p>
+                  </div>
+                </div>
+                <div id="arch-database-md" class="md-view"></div>
+              </section>
+            </div>
+
+            <div id="arch-pane-patterns" class="st-pane" hidden>
+              <section class="panel arch-follow-banner">
+                <div class="panel-head">
+                  <div>
+                    <h2>House Coding Patterns &amp; Standards</h2>
+                    <p class="calm">Agents follow these existing conventions (naming, function length, conditionals, structure, tests) on initial work instead of imposing unrelated refactors.</p>
+                  </div>
+                </div>
+                <div id="arch-patterns-md" class="md-view"></div>
+              </section>
+              <div id="arch-areas" class="vault-groups"></div>
+            </div>
+
+            <div id="arch-pane-suggestions" class="st-pane" hidden>
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Best-Practice Suggestions</h2>
+                    <p class="calm">Advisory findings from analyzing the repo. Adopt a suggestion to include it in future agent prompts, or dismiss it.</p>
+                  </div>
+                  <div id="arch-sug-filters" class="pill-group">
+                    <button type="button" class="pill-btn on" data-sfilter="all">All</button>
+                    <button type="button" class="pill-btn" data-sfilter="open">Open</button>
+                    <button type="button" class="pill-btn" data-sfilter="accepted">Adopted</button>
+                    <button type="button" class="pill-btn" data-sfilter="dismissed">Dismissed</button>
+                  </div>
+                </div>
+                <p id="arch-sug-empty" class="calm" hidden>No suggestions in this view yet. Run Analyze repo to generate best-practice suggestions.</p>
+                <div id="arch-sug-list" class="mcp-list"></div>
+              </section>
+            </div>
+          </div>
+
+          <div id="arch-pane-context" class="st-pane" hidden>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Old context</h2>
+                  <p class="calm">Attach older notes, specs or maps. The mapping job checks them against the code, merges what is right, and drops duplicates and wrong claims. The code always wins.</p>
+                </div>
+                <div id="arch-ctx-scope" class="pill-group" role="group" aria-label="Attach new files to">
+                  <button type="button" id="arch-ctx-one" class="pill-btn on" aria-pressed="true">This repo</button>
+                  <button type="button" id="arch-ctx-all" class="pill-btn" aria-pressed="false">All repos</button>
+                </div>
+              </div>
+              <input id="arch-ctx-input" type="file" multiple hidden aria-label="Files to attach">
+              <button id="arch-ctx-drop" type="button" class="ctx-drop" disabled>
+                <strong id="arch-ctx-drop-title">Choose files or drop them here</strong>
+                <span id="arch-ctx-drop-help" class="calm"></span>
+              </button>
+              <div id="arch-ctx-result" class="rules-result" role="status" hidden></div>
+              <ul id="arch-ctx-list" class="ctx-list"></ul>
+              <div class="ctx-foot">
+                <span id="arch-ctx-foot-text" class="calm"></span>
+                <div class="ctx-foot-actions">
+                  <button id="arch-ctx-run-all" type="button" class="ghost small" hidden></button>
+                  <button id="arch-ctx-run" type="button" class="primary small" disabled></button>
+                </div>
+              </div>
+            </section>
+            <section id="arch-cleanup" class="panel" hidden>
+              <div class="panel-head">
+                <div>
+                  <h2>Last cleanup</h2>
+                  <p id="arch-cleanup-when" class="calm"></p>
+                </div>
+              </div>
+              <div id="arch-cleanup-groups" class="ctx-groups"></div>
+            </section>
+            <section id="arch-background" class="panel" hidden>
+              <div class="panel-head">
+                <div>
+                  <h2>Background kept from your files</h2>
+                  <p class="calm">Useful points the code cannot confirm. Agents see this file next to the map.</p>
+                </div>
+              </div>
+              <div id="arch-background-md" class="md-view"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="page-rules" class="page narrow-page" hidden aria-labelledby="rules-page-title">
+          <div class="page-head">
+            <div>
+              <h1 id="rules-page-title">Rules &amp; Guardrails</h1>
+              <p class="calm">Active safety limits, coding guidelines, approved lessons, and YAML configuration.</p>
+            </div>
+          </div>
+
+          <section class="panel" aria-labelledby="guardrails-title">
+            <div class="panel-head">
+              <h2 id="guardrails-title">Active guardrails</h2>
+              <a href="#rulebook-section" class="ghost button small">Edit YAML ↓</a>
+            </div>
+            <div class="rule-grid">
+              <div class="rule-card"><h4>Each run</h4><dl id="per-run" class="facts"></dl></div>
+              <div class="rule-card"><h4>Each change</h4><dl id="per-change" class="facts"></dl></div>
+              <div class="rule-card"><h4>Each day</h4><dl id="per-day" class="facts"></dl></div>
+              <div class="rule-card"><h4>Cross review</h4><dl id="per-review" class="facts"></dl></div>
+              <div class="rule-card wide"><h4>Never touched</h4><div id="blocked" class="chips"></div><h4>Never pushed to</h4><div id="protected" class="chips"></div></div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="coding-title">
+            <div class="panel-head">
+              <h2 id="coding-title">Coding rules <span id="coding-file" class="soft"></span></h2>
+              <div class="rulebook-actions">
+                <select id="coding-scope" class="scope" aria-label="Which rules to edit"><option value="global">Global</option></select>
+                <button id="coding-reload" type="button" class="ghost small" aria-label="Reload coding rules">Reload</button>
+                <button id="coding-save" type="button" class="go small" aria-label="Save coding rules" disabled>Save</button>
+              </div>
+            </div>
+            <p id="coding-hint" class="calm"></p>
+            <textarea id="coding-text" class="rules-text" spellcheck="false" autocomplete="off" aria-label="Coding rules markdown"></textarea>
+            <div id="coding-result" class="rules-result" role="status" hidden></div>
+          </section>
+
+          <section class="panel" aria-labelledby="lessons-title">
+            <div class="panel-head">
+              <h2 id="lessons-title">Lessons in use <span id="lessons-count" class="soft"></span></h2>
+            </div>
+            <p class="calm">Approved lessons injected into future agent prompts.</p>
+            <p id="lessons-empty" class="calm">None yet. New lessons appear under Analyzer and Needs you.</p>
+            <div id="lessons-list" class="findings"></div>
+          </section>
+
+          <section id="ticket-overrides-panel" class="panel" hidden aria-labelledby="ticket-overrides-title">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 id="ticket-overrides-title">Tickets with custom rules</h2>
+                <span id="ticket-overrides-count" class="pill review"></span>
+              </div>
+              <span class="calm">Click a ticket to view or edit its rule override.</span>
+            </div>
+            <div id="ticket-overrides-list" class="override-chips"></div>
+          </section>
+
+          <section id="rulebook-section" class="panel" aria-labelledby="rulebook-title">
+            <div class="panel-head">
+              <h2 id="rulebook-title">Global rule book <span id="rulebook-file" class="soft"></span></h2>
+              <div class="rulebook-actions">
+                <button id="rules-reload" type="button" class="ghost small" aria-label="Reload rule book">Reload</button>
+                <button id="rules-check" type="button" class="ghost small" aria-label="Check rule book">Check</button>
+                <button id="rules-save" type="button" class="go small" aria-label="Save rule book" disabled>Save</button>
+              </div>
+            </div>
+            <p id="rules-hint" class="calm">Edit the YAML, press Check to see errors and changes, then Save.</p>
+            <textarea id="rules-text" class="rules-text" spellcheck="false" autocomplete="off" aria-label="Rule book YAML"></textarea>
+            <div id="rules-result" class="rules-result" role="status" hidden></div>
+          </section>
+        </section>
+
+        <section id="page-settings" class="page narrow-page" hidden aria-labelledby="settings-page-title">
+          <div class="page-head">
+            <div>
+              <h1 id="settings-page-title">Settings</h1>
+              <p id="st-hint" class="calm">Configure models, encrypted vault keys, and MCP servers for Foreman agents.</p>
+            </div>
+            <div id="st-models-actions" class="rulebook-actions">
+              <button id="st-reload" type="button" class="ghost small">Reload</button>
+              <button id="st-save" type="button" class="primary small" disabled>Save changes</button>
+            </div>
+          </div>
+
+          <div class="rd-tabs st-tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" class="on" data-stab="models" role="tab" aria-selected="true">Models</button>
+            <button type="button" data-stab="outbound" role="tab" aria-selected="false">Outbound &amp; Alerts <span id="st-outbound-badge" class="tab-n"></span></button>
+            <button type="button" data-stab="schedule" role="tab" aria-selected="false">Schedule <span id="st-sched-badge" class="tab-n"></span></button>
+            <button type="button" data-stab="keys" role="tab" aria-selected="false">Keys &amp; Vault <span id="st-keys-count" class="tab-n"></span></button>
+            <button type="button" data-stab="mcp" role="tab" aria-selected="false">MCP Servers <span id="st-mcp-count" class="tab-n"></span></button>
+            <button type="button" data-stab="skills" role="tab" aria-selected="false">Skills <span id="st-skills-count" class="tab-n"></span></button>
+          </div>
+
+          <div id="st-pane-models" class="st-pane">
+          <div id="st-result" class="rules-result" role="status" hidden></div>
+
+          <section class="panel" aria-labelledby="st-orch-title">
+            <div class="panel-head">
+              <div>
+                <h2 id="st-orch-title">Model orchestrator</h2>
+                <p class="calm">Uses large models strictly for planning and advising; Sonnet writes all code unless it fails 2+ times.</p>
+              </div>
+              <label class="switch"><input id="st-orch-enabled" type="checkbox"><span>Auto-orchestrate</span></label>
+            </div>
+            <div class="settings-grid">
+              <div class="st-field">
+                <label for="st-orch-plan-model">Thinking &amp; root-cause model</label>
+                <select id="st-orch-plan-model">
+                  <option value="opus">Claude Opus (opus)</option>
+                  <option value="fable">Claude Fable (fable)</option>
+                  <option value="sonnet">Claude Sonnet (sonnet)</option>
+                  <option value="__custom__">Custom model ID...</option>
+                </select>
+                <input id="st-orch-plan-model-custom" class="st-custom" type="text" placeholder="e.g. opus" hidden>
+                <label class="st-effort-label" for="st-orch-plan-effort">Thinking model effort</label>
+                <select id="st-orch-plan-effort" class="st-effort-pick">
+                  <option value="auto">Auto (medium on simple, high on standard)</option>
+                  <option value="low">Low effort</option>
+                  <option value="medium">Medium effort</option>
+                  <option value="high">High effort</option>
+                  <option value="xhigh">Extra high effort</option>
+                  <option value="max">Max effort</option>
+                </select>
+                <span class="st-help">Plans standard work and finds root causes before edits start.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-orch-complex-model">Complex problem model</label>
+                <select id="st-orch-complex-model">
+                  <option value="fable">Claude Fable (fable)</option>
+                  <option value="opus">Claude Opus (opus)</option>
+                  <option value="sonnet">Claude Sonnet (sonnet)</option>
+                  <option value="__custom__">Custom model ID...</option>
+                </select>
+                <input id="st-orch-complex-model-custom" class="st-custom" type="text" placeholder="e.g. fable" hidden>
+                <label class="st-effort-label" for="st-orch-complex-effort">Complex model effort</label>
+                <select id="st-orch-complex-effort" class="st-effort-pick">
+                  <option value="auto">Auto (xhigh plans, high reviews)</option>
+                  <option value="low">Low effort</option>
+                  <option value="medium">Medium effort</option>
+                  <option value="high">High effort</option>
+                  <option value="xhigh">Extra high effort</option>
+                  <option value="max">Max effort</option>
+                </select>
+                <span class="st-help">Used when a ticket is complex, multi-repo, or escalated after retries.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-orch-exec-model">Execution model (heavy lifting)</label>
+                <select id="st-orch-exec-model">
+                  <option value="sonnet">Claude Sonnet (sonnet)</option>
+                  <option value="opus">Claude Opus (opus)</option>
+                  <option value="fable">Claude Fable (fable)</option>
+                  <option value="haiku">Claude Haiku (haiku)</option>
+                  <option value="__custom__">Custom model ID...</option>
+                </select>
+                <input id="st-orch-exec-model-custom" class="st-custom" type="text" placeholder="e.g. sonnet" hidden>
+                <label class="st-effort-label" for="st-orch-exec-effort">Execution model effort</label>
+                <select id="st-orch-exec-effort" class="st-effort-pick">
+                  <option value="auto">Auto (medium, high on complex work and fixes)</option>
+                  <option value="low">Low effort</option>
+                  <option value="medium">Medium effort</option>
+                  <option value="high">High effort</option>
+                  <option value="xhigh">Extra high effort</option>
+                  <option value="max">Max effort</option>
+                </select>
+                <span class="st-help">Implements code, tests, and checks once the plan path is clear.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-orch-triage-model">Triage classifier model</label>
+                <select id="st-orch-triage-model">
+                  <option value="haiku">Claude Haiku (haiku)</option>
+                  <option value="sonnet">Claude Sonnet (sonnet)</option>
+                  <option value="opus">Claude Opus (opus)</option>
+                  <option value="__custom__">Custom model ID...</option>
+                </select>
+                <input id="st-orch-triage-model-custom" class="st-custom" type="text" placeholder="e.g. haiku" hidden>
+                <label class="st-effort-label" for="st-orch-triage-effort">Triage effort</label>
+                <select id="st-orch-triage-effort" class="st-effort-pick">
+                  <option value="auto">Auto (low)</option>
+                  <option value="low">Low effort</option>
+                  <option value="medium">Medium effort</option>
+                  <option value="high">High effort</option>
+                  <option value="xhigh">Extra high effort</option>
+                  <option value="max">Max effort</option>
+                </select>
+                <span class="st-help">Fast classifier that scores ticket complexity before planning.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-orch-effort">Default effort for all models</label>
+                <select id="st-orch-effort">
+                  <option value="auto">Auto (each model follows its own Auto)</option>
+                  <option value="low">Low (low)</option>
+                  <option value="medium">Medium (medium)</option>
+                  <option value="high">High (high)</option>
+                  <option value="xhigh">Extra High (xhigh)</option>
+                  <option value="max">Max (max)</option>
+                </select>
+                <span class="st-help">Applies to any model left on Auto above. A model's own effort wins over this.</span>
+              </div>
+
+              <div class="st-switches">
+              <div class="st-field">
+                <label class="switch"><input id="st-orch-final-review" type="checkbox" checked><span>End-of-run architect review</span></label>
+                <span class="st-help">Runs Opus/Fable after coding to audit the root-cause approach and TDD tests before opening a PR.</span>
+              </div>
+
+              <div class="st-field">
+                <label class="switch"><input id="st-orch-web-search" type="checkbox" checked><span>Internet research (WebSearch)</span></label>
+                <span class="st-help">Allows the planning &amp; review architect to look up official docs and proven industry patterns.</span>
+              </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="st-coding-title">
+            <div class="panel-head">
+              <div>
+                <h2 id="st-coding-title">Coding agent</h2>
+                <p class="calm">Writes code for Linear tickets and PR follow-up rounds (used directly when Auto-orchestrate is off).</p>
+              </div>
+            </div>
+            <div class="settings-grid">
+              <div class="st-field">
+                <label for="st-engine">Engine</label>
+                <select id="st-engine">
+                  <option value="claude-code">Claude Code</option>
+                  <option value="codex">Codex</option>
+                </select>
+                <span class="st-help">Primary coding CLI used for runs.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-coding-model">Primary model</label>
+                <select id="st-coding-model">
+                  <option value="">CLI Default (auto)</option>
+                  <option value="fable">Claude Fable (fable)</option>
+                  <option value="opus">Claude Opus (opus)</option>
+                  <option value="sonnet">Claude Sonnet (sonnet)</option>
+                  <option value="haiku">Claude Haiku (haiku)</option>
+                  <option value="__custom__">Custom model ID...</option>
+                </select>
+                <input id="st-coding-model-custom" class="st-custom" type="text" placeholder="e.g. claude-opus-4-6" hidden>
+                <span class="st-help">Passed to Claude Code as --model when Auto-orchestrate is off.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-fallback-model">Fallback model</label>
+                <select id="st-fallback-model">
+                  <option value="">Auto fallback chain</option>
+                  <option value="opus">Claude Opus (opus)</option>
+                  <option value="sonnet">Claude Sonnet (sonnet)</option>
+                  <option value="haiku">Claude Haiku (haiku)</option>
+                  <option value="fable">Claude Fable (fable)</option>
+                  <option value="__custom__">Custom model ID...</option>
+                </select>
+                <input id="st-fallback-model-custom" class="st-custom" type="text" placeholder="e.g. claude-sonnet-4-6" hidden>
+                <span class="st-help">Used if the primary model hits rate limits (auto chains fable → opus → sonnet).</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-effort">Effort level</label>
+                <select id="st-effort">
+                  <option value="auto">Auto (CLI / orchestrator default)</option>
+                  <option value="low">Low (low)</option>
+                  <option value="medium">Medium (medium)</option>
+                  <option value="high">High (high)</option>
+                  <option value="xhigh">Extra High (xhigh)</option>
+                  <option value="max">Max (max)</option>
+                </select>
+                <span class="st-help">Passed as --effort to Claude Code when set to an explicit level.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-bare">CLI mode</label>
+                <select id="st-bare">
+                  <option value="auto">Auto (bare with API key)</option>
+                  <option value="always">Always bare</option>
+                  <option value="never">Never bare (load CLI config)</option>
+                </select>
+                <span class="st-help">Controls --bare vs --setting-sources project.</span>
+              </div>
+
+              <div class="st-field">
+                <label for="st-max-concurrent">Max parallel runs</label>
+                <select id="st-max-concurrent">
+                  <option value="1">1 (sequential)</option>
+                  <option value="2">2 parallel runs</option>
+                  <option value="3">3 parallel runs</option>
+                  <option value="4">4 parallel runs</option>
+                  <option value="5">5 parallel runs</option>
+                  <option value="6">6 parallel runs</option>
+                  <option value="8">8 parallel runs</option>
+                  <option value="10">10 parallel runs</option>
+                </select>
+                <span class="st-help">How many different tickets can run simultaneously in isolated worktrees.</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="st-roles-title">
+            <div class="panel-head">
+              <div>
+                <h2 id="st-roles-title">Role models</h2>
+                <p class="calm">Choose lighter or stronger models independently for background roles.</p>
+              </div>
+            </div>
+            <div class="role-grid">
+              <div class="role-card">
+                <div class="role-head">
+                  <div>
+                    <h3>Repo mapper</h3>
+                    <p class="calm">Builds architecture maps under /state/product/.</p>
+                  </div>
+                  <label class="switch"><input id="st-maps-enabled" type="checkbox"><span>Enabled</span></label>
+                </div>
+                <div class="st-field">
+                  <label for="st-maps-model">Model</label>
+                  <select id="st-maps-model">
+                    <option value="">Same as coding agent</option>
+                    <option value="sonnet">Claude Sonnet (sonnet)</option>
+                    <option value="opus">Claude Opus (opus)</option>
+                    <option value="fable">Claude Fable (fable)</option>
+                    <option value="haiku">Claude Haiku (haiku)</option>
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  <input id="st-maps-model-custom" class="st-custom" type="text" placeholder="e.g. claude-sonnet-4-6" hidden>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-head">
+                  <div>
+                    <h3>Supervisor live judge</h3>
+                    <p class="calm">Logs live activity every 20s and stops runs that break rules or go off track.</p>
+                  </div>
+                  <label class="switch"><input id="st-judge-enabled" type="checkbox"><span>Enabled</span></label>
+                </div>
+                <div class="st-field">
+                  <label for="st-sup-mode">Enforcement mode</label>
+                  <select id="st-sup-mode">
+                    <option value="stop">Enforce &amp; stop misbehaving runs</option>
+                    <option value="watch">Watch &amp; warn only</option>
+                    <option value="off">Off</option>
+                  </select>
+                </div>
+                <div class="st-field">
+                  <label for="st-judge-model">Model</label>
+                  <select id="st-judge-model">
+                    <option value="haiku">Claude Haiku (haiku)</option>
+                    <option value="sonnet">Claude Sonnet (sonnet)</option>
+                    <option value="opus">Claude Opus (opus)</option>
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  <input id="st-judge-model-custom" class="st-custom" type="text" placeholder="e.g. claude-haiku-4-5" hidden>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-head">
+                  <div>
+                    <h3>Supervisor post-run review</h3>
+                    <p class="calm">Audits finished runs and extracts lessons.</p>
+                  </div>
+                  <label class="switch"><input id="st-review-enabled" type="checkbox"><span>Enabled</span></label>
+                </div>
+                <div class="st-field">
+                  <label for="st-review-model">Model</label>
+                  <select id="st-review-model">
+                    <option value="sonnet">Claude Sonnet (sonnet)</option>
+                    <option value="opus">Claude Opus (opus)</option>
+                    <option value="fable">Claude Fable (fable)</option>
+                    <option value="haiku">Claude Haiku (haiku)</option>
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  <input id="st-review-model-custom" class="st-custom" type="text" placeholder="e.g. claude-sonnet-4-6" hidden>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-head">
+                  <div>
+                    <h3>Repo picker</h3>
+                    <p class="calm">Suggests target repositories in Start a run.</p>
+                  </div>
+                </div>
+                <div class="st-field">
+                  <label for="st-picker-model">Model</label>
+                  <select id="st-picker-model">
+                    <option value="sonnet">Claude Sonnet (sonnet)</option>
+                    <option value="haiku">Claude Haiku (haiku)</option>
+                    <option value="opus">Claude Opus (opus)</option>
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  <input id="st-picker-model-custom" class="st-custom" type="text" placeholder="e.g. claude-sonnet-4-6" hidden>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="st-cross-title">
+            <div class="panel-head">
+              <div>
+                <h2 id="st-cross-title">Cross-reviewer</h2>
+                <p class="calm">Independent second-vendor read-only code review before opening a PR.</p>
+              </div>
+              <label class="switch"><input id="st-cross-enabled" type="checkbox"><span>Enabled</span></label>
+            </div>
+            <div class="settings-grid">
+              <div class="st-field">
+                <label for="st-cross-reviewer">Reviewer CLI</label>
+                <select id="st-cross-reviewer">
+                  <option value="agy">Antigravity (agy)</option>
+                  <option value="gemini">Gemini CLI (gemini)</option>
+                </select>
+              </div>
+              <div class="st-field">
+                <label for="st-cross-model">Reviewer model</label>
+                <input id="st-cross-model" type="text" placeholder="Default (leave blank for CLI default)">
+              </div>
+                <div class="st-field">
+                  <label for="st-cross-rounds">Max review fix rounds</label>
+                  <select id="st-cross-rounds">
+                    <option value="0">0 (review only)</option>
+                    <option value="1">1 round</option>
+                    <option value="2">2 rounds</option>
+                    <option value="3">3 rounds</option>
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="st-stg-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="st-stg-title">Staging verification</h2>
+                  <p class="calm">Playwright browser testing against staging backends before merge and on live staging after merge.</p>
+                </div>
+                <label class="switch"><input id="st-stg-enabled" type="checkbox"><span>Enabled</span></label>
+              </div>
+              <div class="settings-grid">
+                <div class="st-field">
+                  <label class="switch"><input id="st-stg-before" type="checkbox"><span>Verify before merge</span></label>
+                  <span class="st-help">Runs your app on a local dev server and checks it with Playwright before opening a PR.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="st-stg-after" type="checkbox"><span>Verify after merge</span></label>
+                  <span class="st-help">Auto-tests your configured staging URL once a PR merges.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="st-stg-linear" type="checkbox"><span>Post result on Linear</span></label>
+                  <span class="st-help">Adds a staging check summary as a comment on the Linear ticket after merge.</span>
+                </div>
+                <div class="st-field">
+                  <label for="st-stg-delay">Post-merge deploy wait</label>
+                  <select id="st-stg-delay">
+                    <option value="0">No wait (0s)</option>
+                    <option value="30">30 seconds</option>
+                    <option value="60">60 seconds</option>
+                    <option value="90">90 seconds</option>
+                    <option value="120">2 minutes</option>
+                    <option value="180">3 minutes</option>
+                  </select>
+                  <span class="st-help">How long to wait for your staging site to deploy after a merge.</span>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div id="st-pane-outbound" class="st-pane" hidden>
+            <div id="ob-result" class="rules-result" role="status" hidden></div>
+            <section class="panel" aria-labelledby="st-ob-events-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="st-ob-events-title">Notification triggers <span id="ob-ev-count" class="pill ok">6/6 on</span></h2>
+                  <p class="calm">Choose which Foreman events send email or Slack notifications. All are enabled by default.</p>
+                </div>
+                <div class="rulebook-actions">
+                  <button id="ob-reload" type="button" class="ghost small">Reload</button>
+                  <button id="ob-save" type="button" class="primary small" disabled>Save changes</button>
+                </div>
+              </div>
+              <div class="settings-grid">
+                <div class="st-field">
+                  <label class="switch"><input id="ob-ev-opened" type="checkbox" checked><span>PR opened</span></label>
+                  <span class="st-help">Right after Foreman opens a new PR for a ticket.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="ob-ev-ready" type="checkbox" checked><span>PR ready to merge</span></label>
+                  <span class="st-help">Once all CI checks pass and review threads are clean.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="ob-ev-question" type="checkbox" checked><span>Needs your answer / approval</span></label>
+                  <span class="st-help">When the agent stops to ask a clarifying or approval question.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="ob-ev-failed" type="checkbox" checked><span>Run failed or blocked</span></label>
+                  <span class="st-help">When a ticket run cannot complete automatically.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="ob-ev-needsHelp" type="checkbox" checked><span>PR needs human help</span></label>
+                  <span class="st-help">When automated follow-ups hit the fix limit, budget cap, review wait timeout, or leave open review/CI items.</span>
+                </div>
+                <div class="st-field">
+                  <label class="switch"><input id="ob-ev-halted" type="checkbox" checked><span>Worker auto-halted</span></label>
+                  <span class="st-help">When Foreman pauses itself after consecutive failure or daily guardrail limits.</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="st-ob-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="st-ob-title">Outbound message approvals</h2>
+                  <p class="calm">Choose which third-party messages go out directly (default) and which wait in your Comms queue for approval first.</p>
+                </div>
+              </div>
+              <div class="settings-grid">
+                <div class="st-field">
+                  <label for="ob-githubPrComment">GitHub PR comments</label>
+                  <select id="ob-githubPrComment">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Follow-up comments Foreman posts on pull requests.</span>
+                </div>
+                <div class="st-field">
+                  <label for="ob-githubReviewReply">GitHub review replies</label>
+                  <select id="ob-githubReviewReply">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Inline replies to review threads from people and bots.</span>
+                </div>
+                <div class="st-field">
+                  <label for="ob-linearComment">Linear ticket comments</label>
+                  <select id="ob-linearComment">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Work-started, PR links, and general updates posted on Linear tickets.</span>
+                </div>
+                <div class="st-field">
+                  <label for="ob-linearQuestion">Linear questions &amp; answers</label>
+                  <select id="ob-linearQuestion">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Clarification questions and approval decisions mirrored to Linear.</span>
+                </div>
+                <div class="st-field">
+                  <label for="ob-linearStaging">Linear staging reports</label>
+                  <select id="ob-linearStaging">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Staging check reports posted to Linear after a merge.</span>
+                </div>
+                <div class="st-field">
+                  <label for="ob-linearStatus">Linear status &amp; label changes</label>
+                  <select id="ob-linearStatus">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Moving tickets between your working, review and merged statuses, and removing labels.</span>
+                </div>
+                <div class="st-field">
+                  <label for="ob-slackNotify">Slack &amp; email notifications</label>
+                  <select id="ob-slackNotify">
+                    <option value="auto">Auto (send directly)</option>
+                    <option value="approve">Wait for approval</option>
+                  </select>
+                  <span class="st-help">Alerts sent to Slack webhooks or SMTP email.</span>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div id="st-pane-schedule" class="st-pane" hidden>
+            <div id="sc-result" class="rules-result" role="status" hidden></div>
+
+            <section class="panel" aria-labelledby="sc-live-title">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title-wrap">
+                    <h2 id="sc-live-title">Automation status</h2>
+                    <span id="sc-mode-pill" class="pill">Manual</span>
+                  </div>
+                  <p id="sc-live-note" class="calm">Controls when Foreman automatically picks new Linear tickets and checks open PRs.</p>
+                </div>
+                <div class="rulebook-actions">
+                  <button id="sc-run-now" type="button" class="primary small">Run pass now</button>
+                  <button id="sc-reload" type="button" class="ghost small">Refresh</button>
+                </div>
+              </div>
+              <dl class="rd-metrics sc-metrics">
+                <div class="metric">
+                  <dt>Next automated run</dt>
+                  <dd><b id="sc-next-run">None yet</b><span id="sc-next-run-sub" class="metric-sub"></span></dd>
+                </div>
+                <div class="metric">
+                  <dt>Next PR check</dt>
+                  <dd><b id="sc-next-watch">None yet</b><span id="sc-next-watch-sub" class="metric-sub"></span></dd>
+                </div>
+                <div class="metric">
+                  <dt>Last pass</dt>
+                  <dd><b id="sc-last-pass">None yet</b><span id="sc-last-pass-sub" class="metric-sub"></span></dd>
+                </div>
+                <div class="metric">
+                  <dt>Active window</dt>
+                  <dd><b id="sc-window-val">24/7</b><span id="sc-window-sub" class="metric-sub"></span></dd>
+                </div>
+              </dl>
+            </section>
+
+            <section class="panel" aria-labelledby="sc-cfg-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="sc-cfg-title">Schedule settings</h2>
+                  <p class="calm">Changes apply immediately to the running daemon, with no container restart.</p>
+                </div>
+                <label class="switch"><input id="sc-auto-pick" type="checkbox"><span>Auto-pick tickets</span></label>
+              </div>
+              <div class="settings-grid">
+                <div class="st-field">
+                  <label for="sc-interval">Automated run interval</label>
+                  <select id="sc-interval">
+                    <option value="5">Every 5 minutes</option>
+                    <option value="10">Every 10 minutes</option>
+                    <option value="15">Every 15 minutes</option>
+                    <option value="30">Every 30 minutes</option>
+                    <option value="60">Every 1 hour</option>
+                    <option value="120">Every 2 hours</option>
+                    <option value="240">Every 4 hours</option>
+                    <option value="__custom__">Custom minutes...</option>
+                  </select>
+                  <input id="sc-interval-custom" class="st-custom" type="number" min="1" max="1440" placeholder="Minutes (1-1440)" hidden>
+                  <span class="st-help">How often Foreman checks Linear for new tickets to pick up when Auto-pick is ON.</span>
+                </div>
+
+                <div class="st-field">
+                  <label for="sc-watch-poll">PR review check interval</label>
+                  <select id="sc-watch-poll">
+                    <option value="60">Every 1 minute</option>
+                    <option value="120">Every 2 minutes</option>
+                    <option value="180">Every 3 minutes</option>
+                    <option value="300">Every 5 minutes</option>
+                    <option value="600">Every 10 minutes</option>
+                  </select>
+                  <span class="st-help">How often Foreman polls GitHub for CI results, review comments, and merged PRs.</span>
+                </div>
+
+                <div class="st-field">
+                  <label for="sc-max-tickets">Max tickets per pass</label>
+                  <select id="sc-max-tickets">
+                    <option value="1">1 ticket</option>
+                    <option value="2">2 tickets</option>
+                    <option value="3">3 tickets</option>
+                    <option value="5">5 tickets</option>
+                  </select>
+                  <span class="st-help">Maximum new Linear tickets auto-picked on a single scheduled pass.</span>
+                </div>
+
+                <div class="st-field">
+                  <label for="sc-max-runs-day">Daily run limit</label>
+                  <select id="sc-max-runs-day">
+                    <option value="10">10 runs / day</option>
+                    <option value="20">20 runs / day</option>
+                    <option value="30">30 runs / day</option>
+                    <option value="50">50 runs / day</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                  <span class="st-help">Hard daily guardrail cap across ticket and PR follow-up runs ($0 crashes excluded).</span>
+                </div>
+
+                <div class="st-field">
+                  <label for="sc-hours-mode">Active hours</label>
+                  <select id="sc-hours-mode">
+                    <option value="always">Always (24/7)</option>
+                    <option value="window">Only during specific hours</option>
+                  </select>
+                  <div id="sc-hours-range" class="sc-hours-range" hidden>
+                    <input id="sc-hours-start" type="time" value="09:00" aria-label="Active window start">
+                    <span class="calm">to</span>
+                    <input id="sc-hours-end" type="time" value="21:00" aria-label="Active window end">
+                  </div>
+                  <span class="st-help">Outside active hours, Auto-pick pauses while PR checks continue normally.</span>
+                </div>
+              </div>
+              <div class="sc-foot">
+                <button id="sc-save" type="button" class="primary small">Save schedule</button>
+              </div>
+            </section>
+          </div>
+
+          <div id="st-pane-keys" class="st-pane" hidden>
+            <section class="panel vault-banner" aria-labelledby="st-vault-title">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title-wrap">
+                    <h2 id="st-vault-title">Encrypted Vault</h2>
+                    <span id="vault-status-pill" class="pill">Checking...</span>
+                  </div>
+                  <p id="vault-status-note" class="calm">Secrets are encrypted at rest with AES-256-GCM in SQLite using FOREMAN_DB_KEY.</p>
+                </div>
+                <div class="rulebook-actions">
+                  <button id="vault-add-custom" type="button" class="primary small">+ Add variable</button>
+                  <button id="vault-import-env" type="button" class="ghost small" hidden>Import from .env</button>
+                  <button id="vault-reload" type="button" class="ghost small">Refresh</button>
+                </div>
+              </div>
+              <ul class="vault-guarantees">
+                <li><strong>Two places for keys</strong>: setup writes them to <code>.env</code>. A key saved here is encrypted and wins over <code>.env</code>, so you can delete the <code>.env</code> copy. <code>FOREMAN_DB_KEY</code> must stay in <code>.env</code>.</li>
+                <li><strong>Agent environment</strong>: coding agents start without <code>FOREMAN_DB_KEY</code>, <code>LINEAR_API_KEY</code>, <code>GITHUB_TOKEN</code> or other providers' keys in their environment. They still run as the same user, so see SECURITY.md for the limits.</li>
+                <li><strong>Automatic redaction</strong>: every stored secret is stripped from Foreman logs, events, and transcripts.</li>
+              </ul>
+            </section>
+
+            <div id="vault-result" class="rules-result" role="status" hidden></div>
+            <div id="vault-groups" class="vault-groups"></div>
+          </div>
+
+          <div id="st-pane-mcp" class="st-pane" hidden>
+            <section class="panel" aria-labelledby="st-mcp-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="st-mcp-title">MCP Servers</h2>
+                  <p class="calm">Attached to Claude Code runs via an ephemeral 0600 <code>--mcp-config</code> file, removed as soon as the run finishes. Credentials stay encrypted in the vault.</p>
+                </div>
+                <div class="rulebook-actions">
+                  <button id="mcp-reload" type="button" class="ghost small">Refresh</button>
+                  <button id="mcp-add" type="button" class="primary small">+ Add MCP server</button>
+                </div>
+              </div>
+              <div id="mcp-result" class="rules-result" role="status" hidden></div>
+              <p id="mcp-empty" class="calm" hidden>No MCP servers configured yet. Click "+ Add MCP server" to connect a stdio, HTTP, or SSE tool server.</p>
+              <div id="mcp-list" class="mcp-list"></div>
+            </section>
+          </div>
+
+          <div id="st-pane-skills" class="st-pane" hidden>
+            <section class="panel" aria-labelledby="st-skills-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="st-skills-title">Agent Skills</h2>
+                  <p class="calm">Reusable <code>SKILL.md</code> playbooks synced to <code>/state/skills/</code>. Only enabled skills are exposed to runs, scoped globally or to one repo.</p>
+                </div>
+                <div class="rulebook-actions">
+                  <button id="skills-reload" type="button" class="ghost small">Refresh</button>
+                  <button id="skills-add" type="button" class="primary small">+ Add / Port skill</button>
+                </div>
+              </div>
+              <div id="skills-result" class="rules-result" role="status" hidden></div>
+              <p id="skills-empty" class="calm" hidden>No skills yet. Click "+ Add / Port skill" to import a SKILL.md from GitHub or paste one directly.</p>
+              <div id="skills-list" class="mcp-list"></div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="confirm-dialog" class="dialog confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <div class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span id="confirm-icon" class="dialog-icon" aria-hidden="true"></span>
+        <h2 id="confirm-title">Confirm</h2>
+      </div>
+      <button type="button" id="confirm-close" class="dialog-x" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <p id="confirm-body" class="dialog-desc"></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" id="confirm-cancel" class="ghost">Cancel</button>
+      <button type="button" id="confirm-ok" class="primary">Confirm</button>
+    </div>
+  </dialog>
+
+  <dialog id="halt-dialog" class="dialog" aria-labelledby="halt-title">
+    <form id="halt-form" method="dialog">
+      <div class="dialog-head">
+        <div class="dialog-title-wrap">
+          <span class="dialog-icon kill" aria-hidden="true">■</span>
+          <h2 id="halt-title">Stop every agent?</h2>
+        </div>
+        <button type="button" id="halt-x" class="dialog-x" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-desc">Running agents stop within seconds and no new runs or PR checks start until you resume.</p>
+        <div class="field">
+          <label for="halt-reason">Reason (for the activity log)</label>
+          <input id="halt-reason" type="text" maxlength="200" value="stopped from the dashboard">
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" id="halt-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="kill">Stop all agents</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="start-dialog" class="dialog start-dialog" aria-labelledby="start-title">
+    <div class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span class="dialog-icon accent" aria-hidden="true">▶</span>
+        <h2 id="start-title">Start a run</h2>
+      </div>
+      <button type="button" id="start-close" class="dialog-x" aria-label="Close">×</button>
+    </div>
+    <div class="start-body-wrap">
+      <div class="start-notes-wrap">
+        <label class="start-notes-label" for="start-notes">Instructions for this run <span class="soft">(optional)</span></label>
+        <textarea id="start-notes" class="start-notes" rows="2" placeholder="Tell Foreman what you want it to check or do, edge cases to watch, or whether to verify if work is still needed..."></textarea>
+      </div>
+      <div id="start-filters" class="start-filters" hidden>
+        <input id="start-search" class="start-search" type="search" placeholder="Search by id, title, or label" aria-label="Search tickets" autocomplete="off">
+        <select id="start-by-status" class="start-filter" aria-label="Filter by status"></select>
+        <select id="start-by-label" class="start-filter" aria-label="Filter by label"></select>
+        <select id="start-by-estimate" class="start-filter" aria-label="Filter by estimate"></select>
+      </div>
+      <p id="start-status" class="calm" role="status"></p>
+      <p id="start-note" class="start-note" hidden></p>
+      <ol id="start-list" class="start-list"></ol>
+    </div>
+    <div id="repo-pop" class="repo-pop" role="listbox" aria-label="Repos" hidden></div>
+  </dialog>
+
+  <dialog id="secret-dialog" class="dialog" aria-labelledby="secret-dialog-title">
+    <form id="secret-form" method="dialog">
+      <div class="dialog-head">
+        <div class="dialog-title-wrap">
+          <span class="dialog-icon accent" aria-hidden="true">🔑</span>
+          <h2 id="secret-dialog-title">Set key</h2>
+        </div>
+        <button type="button" id="secret-close" class="dialog-x" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <p id="secret-dialog-desc" class="dialog-desc"></p>
+        <p id="secret-dialog-page" class="dialog-desc" hidden></p>
+        <div class="field" id="secret-key-wrap" hidden>
+          <label for="secret-key-input">Variable name</label>
+          <input id="secret-key-input" type="text" placeholder="e.g. E2E_ADMIN_EMAIL or API_TOKEN" autocomplete="off" spellcheck="false" pattern="[A-Z][A-Z0-9_]{1,63}">
+          <span class="st-help">Uppercase letters, numbers, and underscores. Names starting with E2E_ reach staging checks on their own. List any other name under staging.secrets for that repo.</span>
+        </div>
+        <div class="field">
+          <label for="secret-input" id="secret-value-label">Value for <code id="secret-dialog-key"></code></label>
+          <div class="secret-input-wrap" id="secret-single-wrap">
+            <input id="secret-input" type="password" autocomplete="new-password" spellcheck="false" required>
+            <button type="button" id="secret-toggle-vis" class="ghost small">Show</button>
+          </div>
+          <textarea id="secret-textarea" class="rules-text" rows="8" spellcheck="false" hidden></textarea>
+        </div>
+        <p class="st-help">Encrypted with AES-256-GCM before saving to SQLite. The saved value is never sent back to the browser.</p>
+        <p id="secret-dialog-err" class="dialog-err" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" id="secret-cancel" class="ghost">Cancel</button>
+        <button type="submit" id="secret-save" class="go">Save to vault</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="mcp-dialog" class="dialog mcp-dialog" aria-labelledby="mcp-dialog-title">
+    <form id="mcp-form" method="dialog">
+      <div class="dialog-head">
+        <div class="dialog-title-wrap">
+          <span class="dialog-icon accent" aria-hidden="true">⚡</span>
+          <h2 id="mcp-dialog-title">Add MCP server</h2>
+        </div>
+        <button type="button" id="mcp-close" class="dialog-x" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="mcp-form-row">
+          <div class="field">
+            <label for="mcp-name">Server name</label>
+            <input id="mcp-name" type="text" placeholder="e.g. linear, postgres, docs" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,47}" required>
+          </div>
+          <div class="field">
+            <label for="mcp-transport">Transport</label>
+            <select id="mcp-transport">
+              <option value="stdio">stdio (local command)</option>
+              <option value="http">http (Streamable HTTP)</option>
+              <option value="sse">sse (Server-Sent Events)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="switch"><input id="mcp-enabled" type="checkbox" checked><span>Enabled for agent runs</span></label>
+
+        <div id="mcp-stdio-fields" class="mcp-transport-fields">
+          <div class="field">
+            <label for="mcp-command">Command</label>
+            <input id="mcp-command" type="text" placeholder="e.g. npx, uvx, node">
+          </div>
+          <div class="field">
+            <label for="mcp-args">Arguments (one per line)</label>
+            <textarea id="mcp-args" class="mcp-args" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/path" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <div id="mcp-url-fields" class="mcp-transport-fields" hidden>
+          <div class="field">
+            <label for="mcp-url">Server URL</label>
+            <input id="mcp-url" type="url" placeholder="https://mcp.example.com/mcp">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="mcp-sec-head">
+            <label id="mcp-secrets-label">Encrypted environment variables</label>
+            <button type="button" id="mcp-add-secret" class="ghost small">+ Add secret</button>
+          </div>
+          <div id="mcp-existing-secrets" class="mcp-existing-secrets"></div>
+          <div id="mcp-new-secrets" class="mcp-new-secrets"></div>
+          <span class="st-help">Values are encrypted in SQLite and injected only into this MCP server when Claude Code runs.</span>
+        </div>
+
+        <p id="mcp-dialog-err" class="dialog-err" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" id="mcp-cancel" class="ghost">Cancel</button>
+        <button type="submit" id="mcp-save" class="go">Save MCP server</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="skill-dialog" class="dialog skill-dialog" aria-labelledby="skill-dialog-title">
+    <form id="skill-form" method="dialog">
+      <div class="dialog-head">
+        <div class="dialog-title-wrap">
+          <span class="dialog-icon accent" aria-hidden="true">✦</span>
+          <h2 id="skill-dialog-title">Add or port a skill</h2>
+        </div>
+        <button type="button" id="skill-close" class="dialog-x" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="skill-url">Port from GitHub / URL (optional)</label>
+          <div class="secret-input-wrap">
+            <input id="skill-url" type="url" placeholder="https://github.com/owner/repo/blob/main/.../SKILL.md" spellcheck="false">
+            <button type="button" id="skill-fetch" class="ghost small">Fetch</button>
+          </div>
+          <span class="st-help">GitHub blob URLs convert to raw Markdown automatically. Fetched skills are previewed below before saving.</span>
+        </div>
+
+        <div class="mcp-form-row">
+          <div class="field">
+            <label for="skill-name">Skill slug</label>
+            <input id="skill-name" type="text" placeholder="e.g. ui-ux-pro-max" pattern="[a-z0-9][a-z0-9_-]{0,63}" required>
+          </div>
+          <div class="field">
+            <label for="skill-scope">Scope</label>
+            <select id="skill-scope">
+              <option value="global">Global (all repos)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="switch"><input id="skill-enabled" type="checkbox"><span>Enabled for matching runs (leave off until reviewed)</span></label>
+
+        <div class="field">
+          <label for="skill-desc">When should agents use this skill?</label>
+          <input id="skill-desc" type="text" maxlength="600" placeholder="Short 1-2 sentence trigger description shown in agent prompts" required>
+        </div>
+
+        <div class="field">
+          <label for="skill-content">SKILL.md content</label>
+          <textarea id="skill-content" class="skill-editor" rows="10" placeholder="---&#10;name: my-skill&#10;description: ...&#10;---&#10;&#10;# Instructions..." spellcheck="false" required></textarea>
+        </div>
+
+        <p id="skill-dialog-err" class="dialog-err" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" id="skill-cancel" class="ghost">Cancel</button>
+        <button type="submit" id="skill-save" class="go">Save skill</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="add-repo-dialog" class="dialog" aria-labelledby="add-repo-title">
+    <div class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span class="dialog-icon accent" aria-hidden="true">+</span>
+        <h2 id="add-repo-title">Add a repo</h2>
+      </div>
+      <button type="button" id="add-repo-close" class="dialog-x" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <p class="calm">Adding is free and does not start a mapping job. Foreman can also pick the repo for tickets after this.</p>
+      <div class="field">
+        <input id="add-repo-search" type="search" placeholder="Search your GitHub repos" aria-label="Search your GitHub repos" autocomplete="off">
+      </div>
+      <p id="add-repo-err" class="dialog-err" role="alert" hidden></p>
+      <div id="add-repo-list" class="repo-attach-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="repo-attach-dialog" class="dialog" aria-labelledby="repo-attach-title">
+    <form id="repo-attach-form" method="dialog">
+      <div class="dialog-head">
+        <div class="dialog-title-wrap">
+          <span class="dialog-icon accent" aria-hidden="true">+</span>
+          <h2 id="repo-attach-title">Repositories for this run</h2>
+        </div>
+        <button type="button" id="repo-attach-close" class="dialog-x" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <p id="repo-attach-sub" class="calm">Choose up to 5 repositories for Chat, Resume, Retry, and Rework on this ticket.</p>
+        <div class="field">
+          <input id="repo-attach-search" type="search" placeholder="Filter repositories (e.g. web, api)..." autocomplete="off">
+        </div>
+        <p id="repo-attach-note" class="st-help" hidden></p>
+        <div id="repo-attach-list" class="repo-attach-list"></div>
+        <p id="repo-attach-err" class="dialog-err" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <span id="repo-attach-count" class="calm"></span>
+        <div class="dialog-foot-actions">
+          <button type="button" id="repo-attach-cancel" class="ghost">Cancel</button>
+          <button type="submit" id="repo-attach-save" class="go">Save repos</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="shot-lightbox" class="dialog shot-lightbox" aria-labelledby="shot-lb-cap">
+    <div class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span id="shot-lb-count" class="pill"></span>
+        <h2 id="shot-lb-cap">Screenshot</h2>
+      </div>
+      <div class="rulebook-actions">
+        <a id="shot-lb-raw" class="ghost small" target="_blank" rel="noreferrer">Open original ↗</a>
+        <button type="button" id="shot-lb-prev" class="ghost small" aria-label="Previous screenshot">←</button>
+        <button type="button" id="shot-lb-next" class="ghost small" aria-label="Next screenshot">→</button>
+        <button type="button" id="shot-lb-close" class="dialog-x" aria-label="Close">×</button>
+      </div>
+    </div>
+    <div class="shot-lb-body">
+      <img id="shot-lb-img" alt="">
+    </div>
+  </dialog>
+
+  <dialog id="palette" class="dialog palette" aria-label="Jump to a ticket, page or action">
+    <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-label="Search tickets, pages and actions" placeholder="Ticket, page or action" autocomplete="off" spellcheck="false">
+    <ol id="palette-list" class="palette-list" role="listbox"></ol>
+    <p id="palette-none" class="calm" hidden>Nothing matches. Use the search on the Runs page to look through notes and older runs.</p>
+  </dialog>
+  <script src="/setup.js"></script>
+  <script src="/today.js"></script>
+  <script src="/arch-repos.js"></script>
+  <script src="/arch-context.js"></script>
+  <script src="/analytics.js"></script>
+  <script src="/my-tickets.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

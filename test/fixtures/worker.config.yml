@@ -1,0 +1,46 @@
+guidelinesFile: guidelines.md
+git:
+  authorName: Foreman Bot
+  authorEmail: foreman@example.com
+repos:
+  - name: shop-core
+    github: Acme-Inc/shop-core
+    about: "Main backend: login, users, orders, payments and templates."
+    labels: [ShopCore]
+  - name: shop_web_app
+    github: Acme-Inc/shop_web_app
+    about: "React web app for shoppers and admins. The same build is the partner iframe."
+    labels: [Frontend, Web Dev]
+    staging:
+      enabled: true
+      kind: frontend
+      baseUrl: https://dev.shop-web.pages.dev
+      beforeMerge: true
+      afterMerge: true
+      smokeCommand: ""
+      previewCheckName: Cloudflare Pages
+  - name: shop-stream
+    github: Acme-Inc/shop-stream
+    about: "WebSocket service for live order updates."
+    labels: []
+  - name: shop-checks
+    github: Acme-Inc/shop-checks
+    about: "Quality and safety checks called from the browser."
+    labels: []
+  - name: dashboard-service
+    github: Acme-Inc/dashboard-service
+    about: "Analytics, billing and usage exports for the admin dashboard."
+    labels: []
+excludedRepos:
+  - name: api_server
+    labels: [ApiServer]
+    reason: not Foreman's to change
+  - name: catalog-api
+    labels: []
+    reason: not Foreman's to change
+  - name: infra-cloud
+    labels: []
+    reason: not Foreman's to change
+  - name: shop-wallet
+    labels: [WalletBackend, WalletFrontend]
+    reason: not Foreman's to change

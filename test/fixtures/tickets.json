@@ -1,0 +1,12 @@
+{
+  "meId": "me",
+  "tickets": [
+    { "id": "1", "identifier": "ENG-1", "title": "Ready backend fix", "description": "Do X", "status": "Todo", "assigneeId": "me", "labels": ["foreman", "ShopCore", "Bug"], "estimate": 2, "url": "" },
+    { "id": "2", "identifier": "ENG-2", "title": "No opt-in label", "description": "Do Y", "status": "Todo", "assigneeId": "me", "labels": ["ShopCore"], "estimate": 1, "url": "" },
+    { "id": "3", "identifier": "ENG-3", "title": "Two repos", "description": "Do Z", "status": "Todo", "assigneeId": "me", "labels": ["foreman", "ShopCore", "Frontend"], "estimate": 2, "url": "" },
+    { "id": "4", "identifier": "ENG-4", "title": "Deprecated server", "description": "Do W", "status": "Todo", "assigneeId": "me", "labels": ["foreman", "ApiServer"], "estimate": 1, "url": "" },
+    { "id": "5", "identifier": "ENG-5", "title": "Owned by Symphony", "description": "Do V", "status": "Todo", "assigneeId": "me", "labels": ["foreman", "symphony-agent", "Frontend"], "estimate": 1, "url": "" },
+    { "id": "6", "identifier": "ENG-6", "title": "Too big, someone else", "description": "", "status": "Todo", "assigneeId": "other", "labels": ["foreman", "Frontend"], "estimate": 8, "url": "" },
+    { "id": "7", "identifier": "ENG-7", "title": "Second ready ticket", "description": "Do U", "status": "Todo", "assigneeId": "me", "labels": ["foreman", "frontend"], "estimate": 1, "url": "" }
+  ]
+}

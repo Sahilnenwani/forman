@@ -1,0 +1,45 @@
+services:
+  foreman:
+    build: .
+    image: foreman-app
+    pull_policy: never
+    command: ["daemon", "--dashboard"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DASHBOARD_HOST: 0.0.0.0
+      DASHBOARD_PORT: "4317"
+      DASHBOARD_PUBLIC_URL: ${DASHBOARD_PUBLIC_URL:-http://127.0.0.1:${FOREMAN_PORT:-4318}}
+    ports:
+      - "127.0.0.1:${FOREMAN_PORT:-4318}:4317"
+    volumes:
+      - foreman-state:/state
+      - type: bind
+        source: ./worker.config.yml
+        target: /app/worker.config.yml
+        read_only: true
+        bind:
+          create_host_path: false
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    mem_limit: 6g
+    restart: unless-stopped
+
+  setup:
+    profiles: ["setup"]
+    build: .
+    image: foreman-app
+    pull_policy: never
+    entrypoint: ["sh", "-c", "exec foreman-node --optimize-for-size /app/src/cli.js setup"]
+    working_dir: /setup
+    environment:
+      DASHBOARD_PUBLIC_URL: ${DASHBOARD_PUBLIC_URL:-http://127.0.0.1:${FOREMAN_PORT:-4318}}
+    volumes:
+      - foreman-state:/state
+      - ./:/setup
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+
+volumes:
+  foreman-state:
