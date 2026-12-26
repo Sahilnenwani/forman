@@ -9,7 +9,7 @@ Use "Report a vulnerability" on the Security tab of this repository. Please do n
 ## Run it safely
 
 1. Run it in Docker. It also runs directly on your computer, but there the agent can read whatever your user can read.
-2. Start it with `docker compose up -d`, which sets `no-new-privileges`, drops all capabilities and limits memory. With plain `docker run`, set all three yourself. The README has the command.
+2. Start it with `docker compose up -d`, which sets `no-new-privileges`, drops all capabilities and limits memory. With plain `docker run`, set all three yourself. [docs/DOCKER.md](docs/DOCKER.md#without-compose) has the command.
 3. Publish the page on `127.0.0.1` only. Put it behind a VPN or a login proxy with TLS if others need it.
 4. Use a GitHub fine-grained token limited to the repos Foreman may change. Do not give it admin rights or access to your whole account. GitHub's docs say such a token cannot read check runs on private repos. A classic token with the `repo` scope can, but it reaches every repo your account can. We have not proven this with every kind of repo.
 5. Protect your base branch. Foreman never merges, but branch protection is what enforces it.

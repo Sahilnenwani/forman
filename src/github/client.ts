@@ -347,7 +347,7 @@ function accessHelp(status: number, repo: string): string | null {
     return `GitHub can't see the repo ${repo}, so GITHUB_TOKEN has no access to it. Fix: edit the token on GitHub, set Resource owner to ${owner}, add ${repo} under Repository access, then ask a ${owner} org admin to approve the token.`;
   }
   if (status === 403) {
-    return `GitHub refused GITHUB_TOKEN on ${repo}. The token is missing a permission, or the ${owner} org has not approved it yet. Check the permissions in the README, step 2.`;
+    return `GitHub refused GITHUB_TOKEN on ${repo}. The token is missing a permission, or the ${owner} org has not approved it yet. Check the permissions in docs/SETUP.md, under GitHub token.`;
   }
   return null;
 }
