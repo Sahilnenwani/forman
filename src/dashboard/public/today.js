@@ -275,7 +275,7 @@ function attentionNode(item, snoozed, open) {
 
 function isTypingIn(node) {
   const active = document.activeElement;
-  return Boolean(active && active.tagName === "TEXTAREA" && node.contains(active));
+  return Boolean(active && ["TEXTAREA", "SELECT"].includes(active.tagName) && node.contains(active));
 }
 
 function allClear(state) {
@@ -301,7 +301,7 @@ function renderAttention(state) {
   if (isTypingIn(list)) return;
   const { active, snoozed } = splitAttention(state);
   const titles = active.concat(snoozed).map((i) => (i.ticket && ticketInfoFor(i.ticket) ? ticketInfoFor(i.ticket).title : ""));
-  if (!changed("attention", [readScope(), urgentCount(state, "all"), active, snoozed, titles, today.showSnoozed, today.openKey, [...today.retrying], canAct(), state.canStart, minuteNow()])) return;
+  if (!changed("attention", [readScope(), urgentCount(state, "all"), active, snoozed, titles, today.showSnoozed, today.openKey, [...today.retrying], canAct(), state.canStart, canRedirect(), minuteNow()])) return;
   const shown = active.map((item) => attentionNode(item, false, isOpenItem(item, active)));
   if (shown.length === 0) shown.push(allClear(state));
   if (today.showSnoozed) shown.push(...snoozed.map((item) => attentionNode(item, true, isOpenItem(item, active))));

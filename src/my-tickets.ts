@@ -6,6 +6,7 @@ import { capReason, usageToday } from "./guardrails.js";
 import { clip, errorMessage, log } from "./log.js";
 import { StartRefused, type ManualStart } from "./manual.js";
 import { createMapQueue } from "./map-queue.js";
+import { withoutMarkers } from "./markers.js";
 import { recordModelPhase } from "./model-phases.js";
 import { fallbackFor, resolvePhaseEffort, slotEffort } from "./orchestrator.js";
 import { openPrStatuses, prStatuses, prUrls, type PrStatus } from "./pr-status.js";
@@ -414,7 +415,7 @@ export function createMyTickets(current: () => Context, manual: Pick<ManualStart
       return {
         ticket: mine.identifier,
         description: mine.description,
-        comments: comments.map(({ id, author, body, createdAt }) => ({ id, author: author ?? null, body, createdAt })),
+        comments: comments.map(({ id, author, body, createdAt }) => ({ id, author: author ?? null, body: withoutMarkers(body), createdAt })),
       };
     },
 

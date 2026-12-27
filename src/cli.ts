@@ -22,7 +22,8 @@ import { formatChecks, runDoctor, runsInDocker, setupCommand, type Check } from 
 import { protectedBranches } from "./protected-branches.js";
 import { exec, killAllChildren } from "./exec.js";
 import { errorMessage, log } from "./log.js";
-import { syncQuestions } from "./questions.js";
+import { createQuestionChoices } from "./question-choices.js";
+import { answerNote, syncQuestions, wasHandedOver } from "./questions.js";
 import { reclaim, reconcile } from "./reconcile.js";
 import { manualStart, type ManualStart } from "./manual.js";
 import { hydrateMcpRedactions, sweepMcpConfigFiles } from "./mcp-store.js";
@@ -131,10 +132,15 @@ function halted(): boolean {
   return control.halted;
 }
 
+function leftWithTeammate(ctx: Context, ticket: string): boolean {
+  const { assignee, requiredLabels } = ctx.rules.pick;
+  return assignee === null && requiredLabels.length === 0 && wasHandedOver(ticket);
+}
+
 async function pickAndRun(ctx: Context): Promise<Promise<void>> {
   const decisions = await select(ctx.tracker, ctx.rules, ctx.config, autoRepoPicker);
   const picked = decisions.filter(
-    (d): d is Extract<typeof d, { picked: true }> => d.picked && !isTicketActive(d.ticket.identifier) && !isQueued(d.ticket.identifier),
+    (d): d is Extract<typeof d, { picked: true }> => d.picked && !isTicketActive(d.ticket.identifier) && !isQueued(d.ticket.identifier) && !leftWithTeammate(ctx, d.ticket.identifier),
   );
   log("select", { picked: picked.map((d) => d.ticket.identifier), seen: decisions.length });
   const limit = Math.max(1, ctx.rules.limits.maxConcurrentRuns);
@@ -170,9 +176,7 @@ async function pass(ctx: Context, manual = false, starter?: ManualStart, backgro
   if (starter?.resumeQuestion) {
     for (const q of newlyAnswered) {
       if (!q.run || isTicketActive(q.ticket) || isQueued(q.ticket)) continue;
-      const prefix = q.decision === "approve" ? "Approved" : "Answer";
-      const note = q.answer ? `${prefix}: ${q.answer}` : prefix;
-      await starter.resumeQuestion(q.run, note).catch((err: unknown) => log("question.resume_error", { question: q.id, ticket: q.ticket, error: errorMessage(err) }));
+      await starter.resumeQuestion(q.run, answerNote(q.decision, q.answer)).catch((err: unknown) => log("question.resume_error", { question: q.id, ticket: q.ticket, error: errorMessage(err) }));
     }
   }
   const picked = manual ? null : await pickAndRun(ctx);
@@ -307,6 +311,7 @@ async function dashboard(manual?: ManualStart, current?: () => Context, schedule
   const ticketTracker = current ? createTicketTracker(current) : undefined;
   const chat = current ? createChatControl(current) : undefined;
   const myTickets = current && manual ? createMyTickets(current, manual) : undefined;
+  const questionChoices = current && manual ? createQuestionChoices(current, manual) : undefined;
   const comms = current
     ? {
         approve: (id: number, body?: string) => approveAndSendCommunication(id, current(), body),
@@ -315,7 +320,7 @@ async function dashboard(manual?: ManualStart, current?: () => Context, schedule
     : undefined;
   const oneTime = oneTimeCode(opts);
   const setup = setupControl(current, scheduler);
-  const url = await startDashboard({ ...opts, setup, openCode: oneTime?.openCode, resolveToken: resolveDashboardToken, guidelinesDir: editableDir(), manual, archAnalyzer, ticketTracker, scheduler, chat, comms, myTickets });
+  const url = await startDashboard({ ...opts, setup, openCode: oneTime?.openCode, resolveToken: resolveDashboardToken, guidelinesDir: editableDir(), manual, archAnalyzer, ticketTracker, scheduler, chat, comms, myTickets, questionChoices });
   printDashboard(url, oneTime?.code);
 }
 

@@ -32,7 +32,8 @@ import { clip, errorMessage, eventsAfter, lastEventId, log, recentEvents, redact
 import { journalForRun, journalForTicket, type JournalEntry } from "../journal.js";
 import { latestAudit } from "../audit-store.js";
 import { modelPhasesForTicket } from "../model-phases.js";
-import { answerQuestion, findQuestion, openQuestions, QUESTION_ID, questionsForRun, recentQuestions, type Decision } from "../questions.js";
+import type { QuestionChoices } from "../question-choices.js";
+import { answerNote, answerQuestion, findQuestion, openQuestions, QUESTION_ID, questionsForRun, recentQuestions, type Decision, type QuestionRecord } from "../questions.js";
 import {
   checkRules,
   checkTicketRules,
@@ -126,6 +127,7 @@ export interface DashboardOptions {
   myTickets?: MyTicketsControl;
   setup?: SetupControl;
   openCode?: OpenCode;
+  questionChoices?: QuestionChoices;
 }
 
 const MAX_STREAMS = 40;
@@ -156,7 +158,8 @@ const STOP_ROUTE = /^\/api\/runs\/([^/]+)\/stop$/;
 const RETRY_ROUTE = /^\/api\/runs\/([^/]+)\/retry$/;
 const RUN_STATUS_ROUTE = /^\/api\/runs\/([^/]+)\/status$/;
 const RUN_REPOS_ROUTE = /^\/api\/runs\/([^/]+)\/repos$/;
-const ANSWER_ROUTE = /^\/api\/questions\/([^/]+)\/answer$/;
+const QUESTION_ROUTE = /^\/api\/questions\/([^/]+)\/(answer|handover|takeup)$/;
+const QUESTION_PEOPLE_PATH = "/api/questions/people";
 const RUN_ROUTE = /^\/api\/runs\/([^/]+)$/;
 const TRANSCRIPT_ROUTE = /^\/api\/runs\/([^/]+)\/transcript$/;
 const ACTION_ROUTE = /^\/api\/actions\/(\d{1,15})$/;
@@ -194,6 +197,7 @@ const LESSON_STATUSES = new Set<LessonStatus>(["pending", "approved", "dismissed
 const LABELS = new Set<Label>(["valid", "false_alarm"]);
 const TICKET_ID = /^[A-Za-z][A-Za-z0-9]{0,9}-\d{1,7}$/;
 const MAX_ANSWER = 2000;
+const MAX_TAKE_UP_NOTE = 1500;
 const MAX_QUERY = 200;
 const RULES_BODY = MAX_RULES_TEXT * 2 + 1024;
 
@@ -209,6 +213,7 @@ const STATIC: Record<string, { file: string; type: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/setup.js": { file: "setup.js", type: "text/javascript; charset=utf-8" },
+  "/ask-ways.js": { file: "ask-ways.js", type: "text/javascript; charset=utf-8" },
   "/today.js": { file: "today.js", type: "text/javascript; charset=utf-8" },
   "/arch-repos.js": { file: "arch-repos.js", type: "text/javascript; charset=utf-8" },
   "/arch-context.js": { file: "arch-context.js", type: "text/javascript; charset=utf-8" },
@@ -315,6 +320,7 @@ function snapshot(opts: DashboardOptions) {
     owner: workerOwner(),
     controlsEnabled: activeToken(opts) !== null,
     canStart: opts.manual !== undefined,
+    canRedirectQuestions: opts.questionChoices !== undefined,
     control: readControl(),
     problem: readProblem(),
     schedule: readSchedule(),
@@ -518,11 +524,48 @@ function readDecision(value: unknown): Decision | null {
   throw new HttpError(400, "decision must be approve or reject");
 }
 
-async function answer(id: string, body: Record<string, unknown>, opts: DashboardOptions): Promise<unknown> {
+function requireOpenQuestion(id: string): QuestionRecord {
   if (!QUESTION_ID.test(id)) throw new HttpError(400, "bad question id");
   const q = findQuestion(id);
   if (!q) throw new HttpError(404, "no such question");
   if (q.status !== "open") throw new HttpError(409, "question is already answered");
+  return q;
+}
+
+async function continueRun(q: QuestionRecord, opts: DashboardOptions): Promise<unknown> {
+  if (!opts.manual?.resumeQuestion || !q.run) return q;
+  try {
+    return { ...q, resumed: await opts.manual.resumeQuestion(q.run, answerNote(q.decision, q.answer)) };
+  } catch (err) {
+    const reason = errorMessage(err);
+    log("question.resume_error", { question: q.id, ticket: q.ticket, error: reason });
+    return { ...q, resumeError: reason };
+  }
+}
+
+function questionChoices(opts: DashboardOptions): QuestionChoices {
+  if (!opts.questionChoices) throw new HttpError(409, "this needs the worker to run with: daemon --dashboard");
+  return opts.questionChoices;
+}
+
+async function takeUpQuestion(id: string, body: Record<string, unknown>, opts: DashboardOptions): Promise<unknown> {
+  if (typeof body.repo !== "string" || !body.repo.trim()) throw new HttpError(400, "pick the repo Foreman should add");
+  const note = typeof body.note === "string" ? body.note : "";
+  if (note.length > MAX_TAKE_UP_NOTE) throw new HttpError(413, "note too long");
+  const input = { repo: body.repo, note };
+  const { question, repo } = await refusable(() => questionChoices(opts).takeUp(id, input));
+  return { ...((await continueRun(question, opts)) as object), repo };
+}
+
+function writeQuestion(id: string, action: string | undefined, body: Record<string, unknown>, opts: DashboardOptions): Promise<unknown> {
+  if (action === "answer") return answer(id, body, opts);
+  requireOpenQuestion(id);
+  if (action === "takeup") return takeUpQuestion(id, body, opts);
+  return refusable(() => questionChoices(opts).handOver(id, handOverInput(body)));
+}
+
+async function answer(id: string, body: Record<string, unknown>, opts: DashboardOptions): Promise<unknown> {
+  const q = requireOpenQuestion(id);
   const decision = readDecision(body.decision);
   if (decision && q.kind !== "approval") throw new HttpError(400, "only approval questions take a decision");
   const text = typeof body.answer === "string" ? body.answer.trim() : "";
@@ -531,22 +574,8 @@ async function answer(id: string, body: Record<string, unknown>, opts: Dashboard
   if (!answerQuestion(id, { answer: text, decision, by: "dashboard", via: "dashboard" })) throw new HttpError(409, "question is already answered");
   log("question.answered", { question: id, ticket: q.ticket, by: "dashboard", decision });
   const saved = findQuestion(id);
-  if (decision === "reject") {
-    if (opts.manual?.syncAnswers) void opts.manual.syncAnswers();
-    return saved;
-  }
-  if (opts.manual?.resumeQuestion && q.run) {
-    const prefix = decision === "approve" ? "Approved" : "Answer";
-    const note = text ? `${prefix}: ${text}` : prefix;
-    try {
-      const resumed = await opts.manual.resumeQuestion(q.run, note);
-      return { ...saved, resumed };
-    } catch (err) {
-      const reason = errorMessage(err);
-      log("question.resume_error", { question: id, ticket: q.ticket, error: reason });
-      return { ...saved, resumeError: reason };
-    }
-  }
+  if (decision !== "reject" && saved) return continueRun(saved, opts);
+  if (opts.manual?.syncAnswers) void opts.manual.syncAnswers();
   return saved;
 }
 
@@ -1318,8 +1347,8 @@ async function handleWrite(req: IncomingMessage, path: string, opts: DashboardOp
   if (runStatus?.[1]) return updateRunStatusFromDashboard(runStatus[1], body);
   const runRepos = RUN_REPOS_ROUTE.exec(path);
   if (runRepos?.[1]) return updateRunReposFromDashboard(runRepos[1], body, opts);
-  const asked = ANSWER_ROUTE.exec(path);
-  if (asked?.[1]) return answer(asked[1], body, opts);
+  const asked = QUESTION_ROUTE.exec(path);
+  if (asked?.[1]) return writeQuestion(asked[1], asked[2], body, opts);
   const labelled = LABEL_ROUTE.exec(path);
   if (labelled?.[1]) return labelFromDashboard(Number(labelled[1]), body);
   const commApprove = COMM_APPROVE_ROUTE.exec(path);
@@ -1402,6 +1431,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, opts: Dashboard
     const list = url.searchParams.get("all") === "1" && m.attachableRepos ? await m.attachableRepos() : await m.repos();
     return sendJson(res, 200, list);
   }
+  if (req.method === "GET" && url.pathname === QUESTION_PEOPLE_PATH) return sendJson(res, 200, { people: await questionChoices(opts).people() });
   if (req.method === "GET" && url.pathname === "/api/repo-picks") return sendJson(res, 200, await manual(opts).picks());
   if (req.method === "GET" && url.pathname === MY_TICKETS_PATH) {
     return sendJson(res, 200, await refusable(() => myTickets(opts).list(url.searchParams.get("fresh") === "1")));

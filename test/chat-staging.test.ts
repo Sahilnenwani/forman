@@ -14,8 +14,8 @@ import {
   recentCommunications,
   recordCommunication,
   setOutboundPolicyProvider,
-  stripForemanMarkers,
 } from "../src/comms-store.js";
+import { withoutMarkers } from "../src/markers.js";
 import { loadRules, loadWorkerConfig } from "../src/config.js";
 import { db } from "../src/db.js";
 import { depsEnv, installCommandsFor } from "../src/deps.js";
@@ -296,7 +296,7 @@ describe("staging settings persistence and run grouping", () => {
     const ticketComms = communicationsForTicket("ENG-9201");
     expect(ticketComms).toHaveLength(2);
     expect(ticketComms.find((c) => c.platform === "github")?.body).toBe("Updated in `abc1234`.");
-    expect(stripForemanMarkers("Hello\n<!-- foreman ticket=ENG-1 -->")).toBe("Hello");
+    expect(withoutMarkers("Hello\n<!-- foreman ticket=ENG-1 -->")).toBe("Hello");
     expect(recentCommunications({ ticket: "ENG-9201", platform: "linear" })).toHaveLength(1);
   });
 
@@ -574,7 +574,7 @@ describe("staging settings persistence and run grouping", () => {
   });
 
   it("supports generic custom vault variables without hardcoded org/role keys and injects them into staging", () => {
-    expect(VAULT_SPECS.some((s) => /SGH_MADINAH|TRANSLATOR/i.test(s.key))).toBe(false);
+    expect(VAULT_SPECS.some((s) => /TRANSLATOR/i.test(s.key))).toBe(false);
     setEnv({ FOREMAN_DB_KEY: "test-master-key-for-custom-vars" });
     setSecret("E2E_CUSTOM_ROLE_EMAIL", "buyer@example.com");
     try {

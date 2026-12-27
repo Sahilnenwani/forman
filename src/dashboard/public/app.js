@@ -1462,10 +1462,8 @@ function askHint() {
   return "Answers are off on this dashboard. Reply on Linear.";
 }
 
-function askCard(q) {
-  const card = el("div", `ask ${q.kind}`);
-  const label = el("div", "ask-label");
-  label.append(el("strong", "", q.kind === "approval" ? "Approval requested" : "Question from agent"), el("span", "", `asked ${ago(q.askedAt)}`));
+function answerPanel(q) {
+  const panel = el("div", "ask-way");
   const box = el("textarea");
   box.placeholder = q.kind === "approval" ? "Optional note for the agent" : "Your answer";
   box.maxLength = 2000;
@@ -1473,21 +1471,35 @@ function askCard(q) {
   box.disabled = !canAct();
   box.setAttribute("aria-label", "Your reply");
   box.addEventListener("input", () => view.drafts.set(q.id, box.value));
-  card.append(label, el("p", "ask-text", q.text));
-  if (q.options.length) card.append(optionButtons(q, box));
+  if (q.options.length) panel.append(optionButtons(q, box));
   const foot = el("div", "ask-foot");
   foot.append(el("span", "calm", askHint()), askActions(q, box));
-  card.append(box, foot);
+  panel.append(box, foot);
+  return panel;
+}
+
+function askCard(q) {
+  const card = el("div", `ask ${q.kind}`);
+  const label = el("div", "ask-label");
+  label.append(el("strong", "", q.kind === "approval" ? "Approval requested" : "Question from agent"), el("span", "", `asked ${ago(q.askedAt)}`));
+  card.append(label, el("p", "ask-text", q.text), ...askWayNodes(q));
   return card;
 }
 
 function renderAsks(questions) {
   const open = questions.filter((q) => q.status === "open");
-  const key = JSON.stringify([open.map((q) => q.id), canAct()]);
+  const key = JSON.stringify([open.map((q) => q.id), canAct(), canRedirect()]);
   $("d-asks").hidden = open.length === 0;
   if (key === view.asksKey) return;
   view.asksKey = key;
   $("d-asks").replaceChildren(...open.map(askCard));
+}
+
+function continuedNotice(lead, res) {
+  if (res && res.resumeError) return `${lead}, but could not auto-resume: ${res.resumeError}`;
+  if (res && res.resumed && res.resumed.queued) return `${lead}: queued (#${res.resumed.position}) and starts automatically when a slot opens.`;
+  if (res && res.resumed) return `${lead}. Foreman resumed work now.`;
+  return `${lead}. Foreman will continue on its next pass.`;
 }
 
 async function sendAnswer(q, text, decision, button) {
@@ -1502,14 +1514,8 @@ async function sendAnswer(q, text, decision, button) {
     view.drafts.delete(q.id);
     if (decision === "reject") {
       notice(`Rejected for ${q.ticket}. Foreman posted your decision to Linear and will not continue.`);
-    } else if (res && res.resumed && res.resumed.queued) {
-      notice(`Saved for ${q.ticket}: queued (#${res.resumed.position}) and starts automatically when a slot opens.`);
-    } else if (res && res.resumed) {
-      notice(`Saved for ${q.ticket}. Foreman resumed work now.`);
-    } else if (res && res.resumeError) {
-      notice(`Saved for ${q.ticket}, but could not auto-resume: ${res.resumeError}`, true);
     } else {
-      notice(`Saved for ${q.ticket}. Foreman will continue on its next pass.`);
+      notice(continuedNotice(`Saved for ${q.ticket}`, res), Boolean(res && res.resumeError));
     }
   } catch (err) {
     notice(err.message, true);

@@ -1,15 +1,52 @@
 const PATTERN = /<!-- foreman ([^>]*?) -->/g;
+const HIDDEN_MARKER = /\s*<!--\s*foreman\b[^>]*-->\s*/g;
+
+const SIGN_OFFS = {
+  Question: { id: "question", fields: { kind: "clarify" } },
+  "Approval request": { id: "question", fields: { kind: "approval" } },
+  Answer: { id: "answer", fields: {} },
+  Approved: { id: "answer", fields: { decision: "approve" } },
+  Rejected: { id: "answer", fields: { decision: "reject" } },
+  "Handed over": { id: "answer", fields: { decision: "handed" } },
+  "Staging check": { id: "staging", fields: {} },
+  "No change needed": { id: "notNeeded", fields: {} },
+  Update: { id: "notice", fields: {} },
+} as const;
+
+export type SignOff = keyof typeof SIGN_OFFS;
+
+const SIGN_OFF_LINE = new RegExp(`(?:^|\\n)[*_ \\t]*Foreman · (${Object.keys(SIGN_OFFS).join("|")})(?: · ref ([a-z0-9]+))?[*_ \\t]*$`);
 
 export function marker(fields: Record<string, string | number>): string {
   const pairs = Object.entries(fields).map(([k, v]) => `${k}=${v}`);
   return `<!-- foreman ${pairs.join(" ")} -->`;
 }
 
+export function signOff(label: SignOff, ref: string | number = ""): string {
+  const reference = ref === "" ? "" : ` · ref ${ref}`;
+  return `_Foreman · ${label}${reference}_`;
+}
+
+function readSignOff(text: string): Record<string, string>[] {
+  const match = SIGN_OFF_LINE.exec(text.trimEnd());
+  if (!match) return [];
+  const { id, fields } = SIGN_OFFS[match[1] as SignOff];
+  return [{ [id]: match[2] ?? "", ...fields }];
+}
+
 export function readMarkers(text: string): Record<string, string>[] {
-  return [...text.matchAll(PATTERN)].map((m) => {
-    const entries = (m[1] ?? "").split(/\s+/).map((pair) => pair.split("="));
-    return Object.fromEntries(entries.filter((e) => e.length === 2));
-  });
+  const hidden = [...text.matchAll(PATTERN)].map((m) => pairs(m[1] ?? ""));
+  return [...hidden, ...readSignOff(text)];
+}
+
+export function withoutMarkers(text: string): string {
+  return text.replace(HIDDEN_MARKER, "\n").trimEnd().replace(SIGN_OFF_LINE, "").trim();
+}
+
+export function markerTexts(text: string): string[] {
+  const hidden = text.match(/<!--\s*foreman\b[^>]*-->/g) ?? [];
+  const visible = SIGN_OFF_LINE.exec(text.trimEnd())?.[0].trim();
+  return visible ? [...hidden, visible] : [...hidden];
 }
 
 export function joinRepos(repos: string[]): string {

@@ -57,7 +57,7 @@ When a check fails on a PR, the watcher looks at the same check on the base bran
 2. Foreman posts the question as a Linear comment, records it, sends a notice, and moves the ticket back to the first pick status with the opt in label kept.
 3. Answer it either way:
    1. Reply in a comment on the ticket. The first comment from a workspace member that is not from Foreman counts as the answer. Comments with no member behind them, such as synced threads, are ignored.
-   2. Or answer on the dashboard under "Needs you". Approval questions get Approve and Reject. Foreman posts that answer to Linear on its next pass.
+   2. Or answer on the dashboard under "Needs you". Approval questions get Approve and Reject. Foreman posts that answer to Linear on its next pass. When the work belongs in another service, "Assign to someone" assigns the ticket and posts your comment, and Foreman stops there. "Foreman takes it up" adds the repo to the run and starts again.
 4. The ticket is skipped until there is an answer. On the next pass after the answer, the agent starts again with every earlier question and answer in its prompt.
 5. A Reject is a hard rule for the agent. A plain Linear reply to an approval question counts as an answer, not as an approval.
 6. `limits.maxQuestionRounds` (3) caps the rounds per ticket. After that, the next question hands the ticket back to a human, the same way a blocked run does.

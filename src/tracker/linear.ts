@@ -3,12 +3,14 @@ import { isReplayBypassActive, outboundModeFor, recordCommunication } from "../c
 import type { OutboundCategory, Rules } from "../config.js";
 import { fetchText } from "../http.js";
 import { errorMessage, redact } from "../log.js";
+import { readMarkers } from "../markers.js";
 import type { OptInFacts, Ticket, TicketComment } from "../types.js";
 import type { Tracker, TrackerPerson, TrackerUser } from "./tracker.js";
 
 function linearCommentCategory(body: string): OutboundCategory {
-  if (/<!--\s*foreman\s+(?:question|answer)=/i.test(body)) return "linearQuestion";
-  if (/<!--\s*foreman\s+staging=/i.test(body)) return "linearStaging";
+  const marks = readMarkers(body);
+  if (marks.some((m) => "question" in m || "answer" in m)) return "linearQuestion";
+  if (marks.some((m) => "staging" in m)) return "linearStaging";
   return "linearComment";
 }
 

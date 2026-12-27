@@ -33,7 +33,7 @@ const PLAN_RESULT = `{
   "notNeededReason": "if status is not_needed, exact evidence (files/commits/PRs) proving NO repo needs any code change, or null",
   "targetRepos": ["if status is switch_repo, exact repo name(s) from <available_repos> where the work actually belongs, e.g. [\"web-app\"]"],
   "historyFindings": "what you found in Linear comments, previous runs, git log, or existing PRs before planning",
-  "question": null, or { "kind": "clarify" or "approval", "text": "one clear question", "options": ["optional choices"] },
+  "question": null, or { "kind": "clarify" or "approval", "text": "one clear question", "options": ["optional choices"], "service": null, or { "name": "...", "repo": "...", "comment": "..." } },
   "understanding": "the problem in your own words",
   "requirements": ["every separate thing the ticket asks for, each as one short checkable statement"],
   "rootCause": "exact root cause and verified file:line code paths",
@@ -58,7 +58,7 @@ const TICKET_RESULT = `{
   "blockedReason": "why you stopped, or null",
   "notNeededReason": "if status is not_needed, exact evidence proving NO repo needs any code change, or null",
   "targetRepos": ["if status is switch_repo, exact repo name(s) from <available_repos> where the work belongs"],
-  "question": null, or { "kind": "clarify" or "approval", "text": "one clear question", "options": ["optional choices"] },
+  "question": null, or { "kind": "clarify" or "approval", "text": "one clear question", "options": ["optional choices"], "service": null, or { "name": "...", "repo": "...", "comment": "..." } },
 ${NOTES}
   "summary": "what changes, present tense, under 60 characters, no full stop",
   "scope": "one lowercase noun for the area, or null",
@@ -94,11 +94,17 @@ function journalStep(resultPath: string): string {
 const QUESTION_RULE = `If you cannot do the work well without a human, change nothing and write status "question" with one question:
 1. "clarify" when the scope or the expected behaviour is unclear.
 2. "approval" when the right fix is a risky or product choice a human must sign off, such as changing data, an API contract or something users see beyond the ticket.
-Ask only what blocks you, and give options when there are clear choices. Use status "blocked" only when the work needs another repository, deploy or infra changes.`;
+Ask only what blocks you, and give options when there are clear choices.
+When the work needs a change in another service or repository that is not in <available_repos>, ask it as an "approval" question and fill "service", so the human can hand the ticket to a teammate or add that repository and let you do it:
+1. "name": the service in plain words.
+2. "repo": its repository as "owner/name" when the code or docs show it, or an empty string.
+3. "comment": a comment for the teammate who takes it, in 2 to 5 short sentences: what is wrong, what you found with the file or endpoint, and exactly what that service must change. No greeting, no names, nothing you did not verify.
+Leave "service" null for every other question. Use status "blocked" only when the work needs deploy or infra changes.`;
 
 function decisionRule(t: QuestionThread): string {
   if (t.decision === "reject") return "The human REJECTED this. Treat it as a hard rule: do not do what was asked for approval.";
   if (t.decision === "approve") return "The human approved this.";
+  if (t.decision === "handed") return "The human handed the ticket to a teammate with this comment. It is back with you now, so check later comments and merged pull requests for what they did before you plan.";
   return "Follow this answer.";
 }
 

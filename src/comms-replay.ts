@@ -1,5 +1,4 @@
 import {
-  extractForemanMarkers,
   findCommunication,
   replayPayload,
   markCommunicationRejected,
@@ -9,6 +8,7 @@ import {
 } from "./comms-store.js";
 import type { Context } from "./context.js";
 import { log } from "./log.js";
+import { markerTexts } from "./markers.js";
 import type { Notice } from "./notifier/notifier.js";
 
 export type OutboundPayload =
@@ -22,7 +22,7 @@ export type OutboundPayload =
 function mergeEditedBody(rawBody: string, editedBody?: string): string {
   if (editedBody === undefined) return rawBody;
   const clean = editedBody.trim();
-  const markers = extractForemanMarkers(rawBody);
+  const markers = markerTexts(rawBody);
   if (markers.length === 0) return clean;
   return clean ? `${clean}\n\n${markers.join("\n")}` : markers.join("\n");
 }

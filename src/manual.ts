@@ -4,7 +4,7 @@ import type { WorkerConfig } from "./config.js";
 import type { Context } from "./context.js";
 import { readControl } from "./control.js";
 import { errorMessage, log } from "./log.js";
-import { questionsForRun, syncQuestions } from "./questions.js";
+import { answerNote, questionsForRun, syncQuestions } from "./questions.js";
 import { enqueueRun, isQueued, listQueue, queuePosition, removeQueued, type QueuedRun } from "./queue-store.js";
 import { repoCatalog, saveRepo, withSavedRepos, type RepoCatalog, type RepoChoice, type RepoList } from "./repo-catalog.js";
 import { MAX_REPOS_PER_TICKET, repoPicker, type RepoPick, type RepoPicker } from "./repo-picker.js";
@@ -358,9 +358,7 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
 
   function latestAnswerNote(runId: string): string {
     const answered = questionsForRun(runId).filter((q) => q.status === "answered").at(-1);
-    if (!answered) return "";
-    const prefix = answered.decision === "approve" ? "Approved" : answered.decision === "reject" ? "Rejected" : "Answer";
-    return answered.answer ? `${prefix}: ${answered.answer}` : prefix;
+    return answered ? answerNote(answered.decision, answered.answer) : "";
   }
 
   async function retryOrResume(runId: string, notes: string, reason: "retry" | "answer"): Promise<StartResult> {

@@ -136,7 +136,7 @@ describe("syncing questions both ways", () => {
     expect(answerQuestion("55555555", { answer: "again", decision: "reject", by: "dashboard", via: "dashboard" })).toBe(false);
     await syncQuestions(trackerContext(tracker));
     await syncQuestions(trackerContext(tracker));
-    const posted = tracker.posted.filter((b) => b.includes("answer=55555555"));
+    const posted = tracker.posted.filter((b) => b.includes("_Foreman · Approved · ref 55555555_"));
     expect(posted).toHaveLength(1);
     expect(posted[0]).toContain("Approved. fine");
     expect(questionThreads(tracker.history)[0]).toMatchObject({ decision: "approve" });

@@ -25,6 +25,14 @@ const clippedString = (max: number) =>
     .min(1)
     .transform((s) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s));
 
+export const neededServiceSchema = z.object({
+  name: clippedString(120),
+  repo: z.string().trim().max(200).default(""),
+  comment: z.string().trim().max(4000).default(""),
+});
+
+export type NeededService = z.infer<typeof neededServiceSchema>;
+
 export const questionSchema = z.object({
   kind: z.enum(["clarify", "approval"]),
   text: clippedString(2000),
@@ -32,6 +40,7 @@ export const questionSchema = z.object({
     .array(z.string().trim().transform((s) => (s.length > 500 ? `${s.slice(0, 499).trimEnd()}…` : s)))
     .transform((arr) => arr.filter((s) => s.length > 0).slice(0, 6))
     .default([]),
+  service: neededServiceSchema.nullable().default(null).catch(null),
 });
 
 export const ticketResultSchema = z.object({

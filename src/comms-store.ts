@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { OutboundCategory, OutboundMode, OutboundPolicy } from "./config.js";
 import { db } from "./db.js";
 import { clip, redact } from "./log.js";
+import { withoutMarkers } from "./markers.js";
 import { currentRun } from "./run-context.js";
 
 export type CommPlatform = "github" | "linear" | "slack" | "email";
@@ -37,7 +38,6 @@ interface CommRow {
 }
 
 const TICKET_PATTERN = /\b([A-Z]{2,10}-\d+)\b/;
-const HIDDEN_MARKER = /\s*<!--\s*foreman\b[^>]*-->\s*/g;
 const replayBypass = new AsyncLocalStorage<boolean>();
 let policyProvider: (() => OutboundPolicy) | null = null;
 
@@ -60,15 +60,6 @@ export function isReplayBypassActive(): boolean {
 
 export function withReplayBypass<T>(fn: () => Promise<T>): Promise<T> {
   return replayBypass.run(true, fn);
-}
-
-export function stripForemanMarkers(text: string): string {
-  return text.replace(HIDDEN_MARKER, "\n").trim();
-}
-
-export function extractForemanMarkers(text: string): string[] {
-  const matches = text.match(/<!--\s*foreman\b[^>]*-->/g);
-  return matches ? [...matches] : [];
 }
 
 function inferTicket(explicit?: string | null, ...texts: string[]): string {
@@ -116,7 +107,7 @@ export function recordCommunication(input: RecordCommInput): CommunicationRecord
   try {
     const run = currentRun();
     const at = new Date().toISOString();
-    const cleanBody = clip(redact(stripForemanMarkers(input.body ?? "")), 8000);
+    const cleanBody = clip(redact(withoutMarkers(input.body ?? "")), 8000);
     const target = clip(input.target ?? "", 240);
     const url = clip(input.url ?? "", 500);
     const ticket = inferTicket(input.ticket, target, cleanBody, url);
@@ -160,7 +151,7 @@ export function replayPayload(id: number): string {
 export function markCommunicationSent(id: number, updatedBody?: string): CommunicationRecord | null {
   const existing = findCommunication(id);
   if (!existing) return null;
-  const body = updatedBody !== undefined ? clip(stripForemanMarkers(updatedBody), 8000) : existing.body;
+  const body = updatedBody !== undefined ? clip(withoutMarkers(updatedBody), 8000) : existing.body;
   const at = new Date().toISOString();
   db().prepare("update communications set status = 'sent', body = ?, at = ? where id = ?").run(body, at, id);
   return findCommunication(id);

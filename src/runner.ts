@@ -19,7 +19,7 @@ import type { EngineResult, EngineTask } from "./engine/engine.js";
 import { repoWorkspace, type Mark, type Workspace } from "./git.js";
 import { holdWork, releaseHold } from "./holds.js";
 import { clip, errorMessage, log } from "./log.js";
-import { gaveUpLine, joinRepos, marker } from "./markers.js";
+import { gaveUpLine, joinRepos, signOff } from "./markers.js";
 import { branchName, prTitle, prType } from "./naming.js";
 import { fallbackFor, mapsEffort, planToolsFor, resolveExecutorAfterPlan, reviewEffort, routeTicketWork, routeVerifyRetry, type PhaseChoice, type TicketRoute } from "./orchestrator.js";
 import { gatesSection, prBody } from "./pr-body.js";
@@ -1193,7 +1193,7 @@ async function finishNotNeeded(ctx: Context, ticket: Ticket, reason: string): Pr
   log("runner.not_needed", { ticket: ticket.identifier, reason });
   addJournal({ ticket: ticket.identifier, kind: "decision", text: `No code changes needed: ${reason}`, why: "verified against codebase and history before editing", by: "foreman", source: "foreman" });
   await ctx.tracker
-    .comment(ticket.id, `Checked the current codebase and history — no code changes are needed.\n\n${reason}\n\n${marker({ notNeeded: 1 })}`)
+    .comment(ticket.id, `Checked the current codebase and history: no code changes are needed.\n\n${reason}\n\n${signOff("No change needed")}`)
     .catch(() => undefined);
   await ctx.tracker.removeLabels(ticket.id, ctx.rules.pick.requiredLabels).catch(() => undefined);
   const back = ctx.rules.pick.statuses[0];

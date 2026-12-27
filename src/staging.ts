@@ -15,7 +15,7 @@ import type { CheckRun, CommitStatus, IssueComment } from "./github/client.js";
 import { takeTurn } from "./heavy.js";
 import { addJournal } from "./journal.js";
 import { clip, errorMessage, log, registerSecret } from "./log.js";
-import { marker } from "./markers.js";
+import { signOff } from "./markers.js";
 import { fallbackFor } from "./orchestrator.js";
 import { previewHostsFor, previewUrlIn, type PreviewHost, type PreviewSettings } from "./preview-host.js";
 import { SAFETY } from "./prompts.js";
@@ -734,6 +734,6 @@ export function formatStagingLinearComment(check: StagingCheckRecord): string {
   if (check.details.networkErrors.length > 0) {
     lines.push("", `Network errors (${check.details.networkErrors.length}): ${check.details.networkErrors.slice(0, 3).join("; ")}`);
   }
-  lines.push("", marker({ staging: check.id }));
+  lines.push("", signOff("Staging check", check.id));
   return lines.join("\n");
 }

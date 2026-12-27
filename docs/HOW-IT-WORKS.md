@@ -34,6 +34,8 @@ flowchart LR
 
 It asks instead of guessing. The question shows up under **Needs you** on the dashboard and as a comment in Linear. Answer in either place and it starts again with your answer.
 
+When the fix belongs in another service, the dashboard gives you two more buttons. **Assign to someone** hands the ticket to a teammate with a comment Foreman drafted. **Foreman takes it up** adds that repo to the run and carries on.
+
 If it still cannot finish, it hands the ticket back with a comment that says why.
 
 ## What keeps it in line

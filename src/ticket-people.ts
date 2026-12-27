@@ -64,14 +64,18 @@ export function createTicketPeople(current: () => Context): TicketPeople {
   };
 }
 
+export async function postTicketComment(ctx: Context, ticket: Ticket, body: string): Promise<void> {
+  await withReplayBypass(() => ctx.tracker.comment(ticket.id, body));
+  recordCommunication({ platform: "linear", action: "linear_comment", ticket: ticket.identifier, target: ticket.identifier, url: ticket.url, body, category: "linearComment" });
+}
+
 export function createHandOver(current: () => Context): (ticket: Ticket, person: TrackerPerson, comment: string) => Promise<void> {
   const posted = new Map<string, string>();
 
   async function postOnce(ticket: Ticket, body: string): Promise<void> {
     if (!body || posted.get(ticket.identifier) === body) return;
-    await withReplayBypass(() => current().tracker.comment(ticket.id, body));
+    await postTicketComment(current(), ticket, body);
     posted.set(ticket.identifier, body);
-    recordCommunication({ platform: "linear", action: "linear_comment", ticket: ticket.identifier, target: ticket.identifier, url: ticket.url, body, category: "linearComment" });
   }
 
   return async (ticket, person, comment) => {

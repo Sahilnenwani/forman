@@ -391,6 +391,7 @@ const ADDED_COLUMNS: { table: string; column: string; type: string }[] = [
   { table: "skills", column: "seed_hash", type: "text not null default ''" },
   { table: "ticket_checks", column: "answers", type: "text not null default '[]'" },
   { table: "ticket_info", column: "assignee_id", type: "text" },
+  { table: "questions", column: "service", type: "text not null default ''" },
 ];
 
 function addMissingColumns(conn: Database): void {

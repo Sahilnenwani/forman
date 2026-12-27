@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { claimLine, claimRunId, marker, readMarkers } from "../src/markers.js";
+import { claimLine, claimRunId, isWorkerText, marker, markerTexts, readMarkers, signOff, withoutMarkers } from "../src/markers.js";
 import { branchName, prTitle, slugify } from "../src/naming.js";
 import { db, DB_FILE } from "../src/db.js";
 import { findRun, saveRun } from "../src/runs.js";
@@ -31,6 +31,37 @@ describe("markers", () => {
   it("round trips fields", () => {
     const text = `hello\n${marker({ round: 2, cost: "1.5000", sha: "abc" })}`;
     expect(readMarkers(text)).toEqual([{ round: "2", cost: "1.5000", sha: "abc" }]);
+  });
+
+  it("signs off in plain words and reads it back", () => {
+    expect(signOff("Handed over")).toBe("_Foreman · Handed over_");
+    expect(signOff("Approval request", "ab12cd34")).toBe("_Foreman · Approval request · ref ab12cd34_");
+    expect(readMarkers(`Ship it?\n\n${signOff("Approval request", "ab12cd34")}`)).toEqual([{ question: "ab12cd34", kind: "approval" }]);
+    expect(readMarkers(`Go.\n\n${signOff("Approved", "ab12cd34")}`)).toEqual([{ answer: "ab12cd34", decision: "approve" }]);
+    expect(readMarkers(`Please add tax.\n\n${signOff("Handed over")}`)).toEqual([{ answer: "", decision: "handed" }]);
+    expect(readMarkers(`PASS\n\n${signOff("Staging check", 12)}`)).toEqual([{ staging: "12" }]);
+  });
+
+  it("still reads the sign-off after Linear rewrites the italics", () => {
+    for (const line of ["*Foreman · Rejected · ref ab12cd34*", "Foreman · Rejected · ref ab12cd34", "_Foreman · Rejected · ref ab12cd34_\n"]) {
+      expect(readMarkers(`No.\n\n${line}`)).toEqual([{ answer: "ab12cd34", decision: "reject" }]);
+      expect(withoutMarkers(`No.\n\n${line}`)).toBe("No.");
+      expect(isWorkerText(`No.\n\n${line}`)).toBe(true);
+    }
+  });
+
+  it("does not take a person's words for a sign-off", () => {
+    for (const text of ["Foreman · Approved looks odd", "> _Foreman · Approved · ref ab12cd34_\n\nWhat is this?", "I asked Foreman · Handed over"]) {
+      expect(readMarkers(text)).toEqual([]);
+      expect(withoutMarkers(text)).toBe(text);
+    }
+  });
+
+  it("keeps old hidden marks working next to the sign-off", () => {
+    const old = marker({ staging: 12 });
+    expect(withoutMarkers(`Done\n\n${old}`)).toBe("Done");
+    expect(markerTexts(`Done\n\n${old}`)).toEqual([old]);
+    expect(markerTexts(`Done\n\n${signOff("Staging check", 12)}`)).toEqual([signOff("Staging check", 12)]);
   });
 
   it("reads a claim run id", () => {
