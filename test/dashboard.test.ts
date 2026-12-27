@@ -23,6 +23,8 @@ import { db } from "../src/db.js";
 import { upsertFinding } from "../src/supervisor/findings.js";
 import { learn } from "../src/supervisor/lessons.js";
 import { statePath } from "../src/state.js";
+import { syncTicketOwners } from "../src/ticket-owners.js";
+import type { Tracker } from "../src/tracker/tracker.js";
 import { finishReview } from "../src/supervisor/review.js";
 
 const TOKEN = "dashboard-secret-token";
@@ -111,6 +113,17 @@ describe("dashboard reads", () => {
     const analytics = await call(port, "GET", "/api/analytics?days=30");
     expect(analytics.status).toBe(200);
     expect(JSON.parse(analytics.body)).toHaveProperty("reviews.coderabbit.severity");
+  });
+
+  it("sends the owner and title of a waiting ticket this Foreman never ran", async () => {
+    const pr = "https://github.com/Acme-Inc/shop-core/pull/1";
+    savePrStatus({ pr, repo: "Acme-Inc/shop-core", ticket: "ENG-1", at: minutesAgo(5), state: "open", ready: true, left: [] });
+    const other = { id: "id-1", identifier: "ENG-1", title: "Fix the cart", description: "", status: "In Progress", assigneeId: "u-other", creatorId: null, owner: { name: "Alex", email: "", url: "" }, labels: [], estimate: null, url: "" };
+    await syncTicketOwners({ resolveUser: async () => "u-me", ticketsNamed: async () => [other] } as unknown as Tracker, ["ENG-1"]);
+    const port = await start(TOKEN);
+    const state = JSON.parse((await call(port, "GET", "/api/state")).body);
+    expect(state.attention).toMatchObject([{ ticket: "ENG-1", owner: "other", ownerName: "Alex" }]);
+    expect(state.ticketInfo["ENG-1"].title).toBe("Fix the cart");
   });
 
   it("refuses a request for another host name", async () => {

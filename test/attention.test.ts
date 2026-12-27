@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { attentionItems, type AttentionItem } from "../src/attention.js";
 import { loadRules, loadWorkerConfig } from "../src/config.js";
 import type { Context } from "../src/context.js";
@@ -156,6 +156,19 @@ describe("caps shared by the whole worker", () => {
 });
 
 describe("watchAll", () => {
+  it("reads who owns every waiting ticket, also those this Foreman never ran", async () => {
+    savePrStatus(status(1, "ENG-1", { ready: true }));
+    const named = vi.fn(async (_names: string[]) => []);
+    const github = { trustedAuthors: async (_repo: string, logins: string[]) => new Set(logins), openPulls: async () => [], pullState: async () => ({ state: "OPEN" }) };
+    const tracker = { resolveUser: async () => "u-me", ticketsNamed: named };
+    const config = loadWorkerConfig(resolve("test/fixtures/worker.config.yml"));
+    const ctx = { rules: loadRules(RULES), config, runId: "test1234", github, tracker } as unknown as Context;
+    await watchAll(ctx, { dry: true });
+    expect(named).not.toHaveBeenCalled();
+    await watchAll(ctx);
+    expect(named).toHaveBeenCalledWith(["ENG-1"]);
+  });
+
   it("checks the other repos when one of them cannot be read", async () => {
     const asked: string[] = [];
     const config = loadWorkerConfig(resolve("test/fixtures/worker.config.yml"));

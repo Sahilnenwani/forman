@@ -224,6 +224,7 @@ create table if not exists ticket_info (
   labels text not null default '[]',
   estimate real,
   assignee text,
+  assignee_id text,
   updated_at text not null
 );
 create table if not exists ticket_checks (
@@ -389,6 +390,7 @@ const ADDED_COLUMNS: { table: string; column: string; type: string }[] = [
   { table: "communications", column: "payload_json", type: "text not null default ''" },
   { table: "skills", column: "seed_hash", type: "text not null default ''" },
   { table: "ticket_checks", column: "answers", type: "text not null default '[]'" },
+  { table: "ticket_info", column: "assignee_id", type: "text" },
 ];
 
 function addMissingColumns(conn: Database): void {

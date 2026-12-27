@@ -91,6 +91,15 @@ function issueFilter(pick: Rules["pick"], assigneeId: string | null): Record<str
   return filter;
 }
 
+function numbersByTeam(identifiers: string[]): Map<string, number[]> {
+  const teams = new Map<string, number[]>();
+  for (const identifier of identifiers) {
+    const [, team, number] = /^(\w+)-(\d+)$/.exec(identifier) ?? [];
+    if (team && number) teams.set(team, [...(teams.get(team) ?? []), Number(number)]);
+  }
+  return teams;
+}
+
 function createsSomething(query: string): boolean {
   return /^\s*mutation[\s\S]*\b\w+Create\b/.test(query);
 }
@@ -271,6 +280,12 @@ export class LinearTracker implements Tracker {
       assignee: { id: { eq: assigneeId } },
       state: { type: { nin: CLOSED_STATE_TYPES } },
     });
+  }
+
+  async ticketsNamed(identifiers: string[]): Promise<Ticket[]> {
+    const teams = [...numbersByTeam(identifiers)];
+    if (teams.length === 0) return [];
+    return this.issuesMatching({ or: teams.map(([team, numbers]) => ({ team: { key: { eq: team } }, number: { in: numbers } })) });
   }
 
   private async issuesMatching(filter: Record<string, unknown>): Promise<Ticket[]> {

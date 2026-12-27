@@ -1,4 +1,5 @@
 const SNOOZE_KEY = "foreman_snoozed";
+const SCOPE_KEY = "foreman_needs_scope";
 const INSIGHTS_EVERY_MS = 60000;
 const BOARD_LIMIT = 5;
 const MERGED_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -99,14 +100,37 @@ function setSnoozed(item, on) {
   if (view.state) renderAttentionViews(view.state);
 }
 
-function splitAttention(state) {
-  const snoozed = readSnoozed();
+function readScope() {
+  try {
+    return localStorage.getItem(SCOPE_KEY) === "all" ? "all" : "mine";
+  } catch {
+    return "mine";
+  }
+}
+
+function setScope(scope) {
+  try {
+    localStorage.setItem(SCOPE_KEY, scope);
+  } catch {
+    notice("This browser does not allow saving, so the list did not change.");
+  }
+  today.openKey = null;
+  if (view.state) renderAttentionViews(view.state);
+}
+
+function itemsInScope(state, scope) {
   const all = state.attention || [];
+  return scope === "all" ? all : all.filter((i) => i.owner !== "other");
+}
+
+function splitAttention(state, scope = readScope()) {
+  const snoozed = readSnoozed();
+  const all = itemsInScope(state, scope);
   return { active: all.filter((i) => !snoozed[i.key]), snoozed: all.filter((i) => snoozed[i.key]) };
 }
 
-function urgentCount(state) {
-  return splitAttention(state).active.filter((i) => i.kind !== "lessons").length;
+function urgentCount(state, scope = readScope()) {
+  return splitAttention(state, scope).active.filter((i) => i.kind !== "lessons").length;
 }
 
 function renderNeedYou(state) {
@@ -207,6 +231,12 @@ function itemSummary(item) {
   return info && info.title ? info.title : item.text;
 }
 
+function ownerLabel(item) {
+  if (item.owner === "unknown") return "Owner unknown";
+  if (readScope() === "mine" || !item.ticket) return "";
+  return item.owner === "me" ? "You" : item.ownerName || "Someone else";
+}
+
 function attentionHead(item, open) {
   const meta = ATTENTION_KINDS[item.kind];
   const head = button("", "td-item-head", () => toggleItem(item, open));
@@ -214,7 +244,9 @@ function attentionHead(item, open) {
   head.setAttribute("aria-expanded", String(open));
   const age = el("span", "td-age", ago(item.since));
   age.title = `Since ${dateTime(item.since)}`;
-  head.append(el("span", `td-kind t-${meta.tone}`, meta.label), el("span", "td-ticket", item.ticket || ""), el("span", "td-title", itemSummary(item)), age);
+  const side = el("span", "td-item-side");
+  side.append(el("span", "td-owner", ownerLabel(item)), age);
+  head.append(el("span", `td-kind t-${meta.tone}`, meta.label), el("span", "td-ticket", item.ticket || ""), el("span", "td-title", itemSummary(item)), side);
   return head;
 }
 
@@ -246,20 +278,32 @@ function isTypingIn(node) {
   return Boolean(active && active.tagName === "TEXTAREA" && node.contains(active));
 }
 
-function allClear() {
+function allClear(state) {
+  const others = urgentCount(state, "all") - urgentCount(state);
   const li = el("li", "td-clear");
-  li.append(el("strong", "", "Nothing needs you"), el("span", "", "Foreman will put questions, blocked PRs and failures here."));
+  li.append(el("strong", "", "Nothing needs you"), el("span", "", others > 0 ? `${many(others, "thing")} on other people's tickets. Press Everyone to see them.` : "Foreman will put questions, blocked PRs and failures here."));
   return li;
 }
 
+function renderScope(state) {
+  const scope = readScope();
+  for (const b of $("td-scope").querySelectorAll("button")) {
+    const on = b.dataset.scope === scope;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.textContent = `${b.dataset.label} ${urgentCount(state, b.dataset.scope)}`;
+  }
+}
+
 function renderAttention(state) {
+  renderScope(state);
   const list = $("td-attention");
   if (isTypingIn(list)) return;
   const { active, snoozed } = splitAttention(state);
   const titles = active.concat(snoozed).map((i) => (i.ticket && ticketInfoFor(i.ticket) ? ticketInfoFor(i.ticket).title : ""));
-  if (!changed("attention", [active, snoozed, titles, today.showSnoozed, today.openKey, [...today.retrying], canAct(), state.canStart, minuteNow()])) return;
+  if (!changed("attention", [readScope(), urgentCount(state, "all"), active, snoozed, titles, today.showSnoozed, today.openKey, [...today.retrying], canAct(), state.canStart, minuteNow()])) return;
   const shown = active.map((item) => attentionNode(item, false, isOpenItem(item, active)));
-  if (shown.length === 0) shown.push(allClear());
+  if (shown.length === 0) shown.push(allClear(state));
   if (today.showSnoozed) shown.push(...snoozed.map((item) => attentionNode(item, true, isOpenItem(item, active))));
   list.replaceChildren(...shown);
   const toggle = $("td-snoozed");
@@ -279,7 +323,7 @@ function headline(state) {
 
 function subline(state) {
   if (state.control.halted) return `${state.control.reason || "Stopped by hand"}. Press Resume to carry on.`;
-  const held = (state.attention || []).filter((i) => i.kind === "held");
+  const held = itemsInScope(state, readScope()).filter((i) => i.kind === "held");
   if (held.length > 0) return `${many(held.length, "piece")} of work on hold: ${held[0].text}`;
   if (setupBlocksStart(state)) return "Follow the steps under Get started.";
   return scheduleSummary(state.schedule);
@@ -649,6 +693,7 @@ function bindToday() {
     today.showSnoozed = !today.showSnoozed;
     renderToday(view.state);
   });
+  for (const b of $("td-scope").querySelectorAll("button")) b.addEventListener("click", () => setScope(b.dataset.scope));
   $("td-jump").addEventListener("click", openPalette);
   $("palette-input").addEventListener("input", searchPalette);
   $("palette-input").addEventListener("keydown", paletteKeys);
