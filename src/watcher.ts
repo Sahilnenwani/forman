@@ -1,3 +1,4 @@
+import { attentionItems } from "./attention.js";
 import { auditBlocks } from "./audit.js";
 import { latestAudit } from "./audit-store.js";
 import { join } from "node:path";
@@ -20,7 +21,8 @@ import { planToolsFor, routeFixWork, type FixRoute, type PhaseChoice } from "./o
 import { fixPlanPrompt, fixPrompt, type FixPromptContext } from "./prompts.js";
 import { fixResultSchema, planResultSchema, readResult, type FixResult, type PlanResult } from "./result.js";
 import { contextForTicket, costOf, engineRun, guardFixDiff, runVerify, startBlock, type EngineTaskOverride, type RepoConfig } from "./runner.js";
-import { activeRuns, checkpoint, endReview, isTicketActive, lastFixRun, liveRuns, reopenReview, runsTrackingPrs, StopError, sumPullCostUsd, ticketRunFor, updateRunReview, withRun, type RunOutcome, type RunRecord } from "./runs.js";
+import { groupRuns } from "./run-groups.js";
+import { activeRuns, checkpoint, endReview, isTicketActive, lastFixRun, liveRuns, loadRuns, reopenReview, runsTrackingPrs, StopError, sumPullCostUsd, ticketRunFor, updateRunReview, withRun, type RunOutcome, type RunRecord } from "./runs.js";
 import { PULL_URL, syncPrFacts } from "./pr-facts.js";
 import { allPrsMerged, closedStatus, factDetails, openPrStatuses, openStatus, prStatuses, prUrls, reviewEnd, savePrStatus, type PrStatus } from "./pr-status.js";
 import { formatStagingLinearComment, resolveStagingBaseUrl, runStagingVerification } from "./staging.js";
@@ -28,6 +30,7 @@ import { howToTestSteps, qaComment } from "./qa-handoff.js";
 import { openOwnPulls, trustedTalk } from "./trust.js";
 import type { Ticket } from "./types.js";
 import { getTicketInfo, saveTicketInfo } from "./ticket-info.js";
+import { syncTicketOwners } from "./ticket-owners.js";
 import type { VerifyReport } from "./verify.js";
 import { repoFolderName } from "./worktree.js";
 import { decideWatch, newWork, roundCap, notifiedKey, reasonsFor, splitThreads, watermark, type CiFailure, type Handled, type NewWork, type PrComment, type PrSnapshot, type WatchState } from "./watch-decision.js";
@@ -982,9 +985,15 @@ async function settleReviews(ctx: Context, watched: Set<string>, since: string):
   await syncMissingTicketInfo(ctx, runs);
 }
 
+async function syncOwners(ctx: Context, pulls: WorkerPull[]): Promise<void> {
+  const waiting = attentionItems(groupRuns(loadRuns())).flatMap((item) => item.ticket ?? []);
+  await syncTicketOwners(ctx.tracker, [...pulls.map((wp) => wp.ticket), ...waiting]);
+}
+
 export async function watchAll(ctx: Context, opts: WatchOptions = {}): Promise<void> {
   const since = new Date().toISOString();
   const pulls = await workerPulls(ctx);
+  if (!opts.dry) await syncOwners(ctx, pulls).catch((err: unknown) => log("watcher.owner_error", { error: errorMessage(err) }));
   for (const wp of pulls) {
     if (readControl().halted) {
       log("watcher.halted");

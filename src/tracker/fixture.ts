@@ -33,6 +33,10 @@ export class FixtureTracker implements Tracker {
     return ticket;
   }
 
+  async ticketsNamed(identifiers: string[]): Promise<Ticket[]> {
+    return this.data.tickets.filter((t) => identifiers.includes(t.identifier));
+  }
+
   async comments(): Promise<TicketComment[]> {
     return [];
   }

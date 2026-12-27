@@ -117,7 +117,7 @@ Findings show on the run page with **Valid** and **False alarm** buttons. New le
 ## Dashboard and kill switch
 
 1. The dashboard opens on **Today**:
-   1. "Needs you": questions, outbound messages, PRs, failed runs, held work, waiting lessons and other things waiting on you.
+   1. "Needs you": questions, outbound messages, PRs, failed runs, held work, waiting lessons and other things waiting on you. It starts on **Mine**: tickets assigned to the person whose Linear key Foreman uses. **Everyone** shows the rest too. A ticket whose owner is not known always shows. Owners are read from Linear at each PR check.
    2. "Running now": each live run and its current step.
    3. "Last 14 days": tickets merged, cost per merged ticket, time to merge and rework, next to the 14 days before. Days are UTC.
    4. "Where every ticket is": one board from Queued to Merged.

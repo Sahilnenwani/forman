@@ -63,6 +63,7 @@ import { deleteMcpServer, listMcpServers, mcpServerInputSchema, saveMcpServer, t
 import { activeRuns, closeDeadRun, findRun, isDeadRun, loadRuns, searchRuns, setRunStatus, type ManualRunStatus, type RunRecord } from "../runs.js";
 import { deleteSkill, fetchSkillFromUrl, listSkills, MAX_SKILL_BYTES, saveSkill, skillInputSchema, toggleSkill } from "../skills-store.js";
 import { getTicketInfo, ticketInfoMap, type TicketInfo } from "../ticket-info.js";
+import { ME_FILE, withOwners } from "../ticket-owners.js";
 import type { TrackerUser } from "../tracker/tracker.js";
 import { addContextFile, contextOverview, ContextRefused, MAX_CONTEXT_FILE_BYTES, removeContextFile } from "../arch-context.js";
 import { hydrateAllDiskMaps } from "../repo-map.js";
@@ -149,7 +150,7 @@ function decodePathPart(raw: string): string {
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
 const WILDCARD = new Set(["0.0.0.0", "::"]);
 const MAX_BODY = 4096;
-const LIVE_FILES = ["control.json", "problem.json", "schedule.json", "supervisor.json", "ticket-rules"];
+const LIVE_FILES = ["control.json", "problem.json", "schedule.json", "supervisor.json", "ticket-rules", ME_FILE];
 const RUN_ID = /^[a-f0-9]{8}$/;
 const STOP_ROUTE = /^\/api\/runs\/([^/]+)\/stop$/;
 const RETRY_ROUTE = /^\/api\/runs\/([^/]+)\/retry$/;
@@ -308,6 +309,7 @@ function snapshot(opts: DashboardOptions) {
   const rules = loadRules(opts.rulesPath);
   const groups = groupRuns(runs);
   const shown = groups.slice(0, 100);
+  const attention = withOwners(attentionItems(groups));
   return {
     now: new Date().toISOString(),
     owner: workerOwner(),
@@ -325,11 +327,11 @@ function snapshot(opts: DashboardOptions) {
     runs: shown,
     activeRunCount: activeRuns(),
     queue: listQueue(),
-    ticketInfo: ticketInfoMap(shown.map((r) => r.ticket)),
+    ticketInfo: ticketInfoMap([...shown.map((r) => r.ticket), ...attention.flatMap((item) => item.ticket ?? [])]),
     supervisor: supervisorState(rules),
     health: healthForRuns(shown.map((r) => r.id)),
     openQuestions: openQuestions(),
-    attention: attentionItems(groups),
+    attention,
     pendingComms: pendingCommunications(),
     lessons: { pending: lessonsWithStatus("pending"), approved: lessonsWithStatus("approved") },
     recentQuestions: recentQuestions(50),

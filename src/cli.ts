@@ -270,7 +270,7 @@ function createTicketTracker(current: () => Context): TicketTrackerControl {
       const users = await this.users();
       const matched = assigneeId ? users.find((u) => u.id === assigneeId) : null;
       await ctx.tracker.setAssignee(ticket.id, assigneeId);
-      return saveTicketInfo(ticket, undefined, assigneeId ? (matched?.name ?? null) : null);
+      return saveTicketInfo(ticket, undefined, { id: assigneeId, name: matched?.name ?? null });
     },
   };
 }

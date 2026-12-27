@@ -10,7 +10,13 @@ export interface TicketInfo {
   labels: string[];
   estimate: number | null;
   assignee: string | null;
+  assigneeId: string | null;
   updatedAt: string;
+}
+
+export interface Assignee {
+  id: string | null;
+  name: string | null;
 }
 
 interface TicketInfoRow {
@@ -22,6 +28,7 @@ interface TicketInfoRow {
   labels: string;
   estimate: number | null;
   assignee: string | null;
+  assignee_id: string | null;
   updated_at: string;
 }
 
@@ -44,18 +51,19 @@ function fromRow(row: TicketInfoRow): TicketInfo {
     labels: parseLabels(row.labels),
     estimate: row.estimate ?? null,
     assignee: row.assignee ?? null,
+    assigneeId: row.assignee_id ?? null,
     updatedAt: row.updated_at,
   };
 }
 
-export function saveTicketInfo(ticket: Ticket, overrideStatus?: string, overrideAssignee?: string | null): TicketInfo {
+export function saveTicketInfo(ticket: Ticket, overrideStatus?: string, overrideAssignee?: Assignee): TicketInfo {
   const now = new Date().toISOString();
   const status = overrideStatus ?? ticket.status;
-  const assignee = overrideAssignee !== undefined ? overrideAssignee : (ticket.owner?.name ?? null);
+  const assignee = overrideAssignee ?? { id: ticket.assigneeId, name: ticket.owner?.name ?? null };
   db()
     .prepare(
-      `insert into ticket_info (ticket, linear_id, title, status, url, labels, estimate, assignee, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into ticket_info (ticket, linear_id, title, status, url, labels, estimate, assignee, assignee_id, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(ticket) do update set
          linear_id = excluded.linear_id,
          title = excluded.title,
@@ -64,6 +72,7 @@ export function saveTicketInfo(ticket: Ticket, overrideStatus?: string, override
          labels = excluded.labels,
          estimate = excluded.estimate,
          assignee = excluded.assignee,
+         assignee_id = excluded.assignee_id,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -74,7 +83,8 @@ export function saveTicketInfo(ticket: Ticket, overrideStatus?: string, override
       ticket.url,
       JSON.stringify(ticket.labels),
       ticket.estimate,
-      assignee,
+      assignee.name,
+      assignee.id,
       now,
     );
   return {
@@ -85,7 +95,8 @@ export function saveTicketInfo(ticket: Ticket, overrideStatus?: string, override
     url: ticket.url,
     labels: ticket.labels,
     estimate: ticket.estimate,
-    assignee,
+    assignee: assignee.name,
+    assigneeId: assignee.id,
     updatedAt: now,
   };
 }

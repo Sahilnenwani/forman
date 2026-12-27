@@ -18,6 +18,7 @@ export interface Tracker {
   candidates(pick: Rules["pick"], assigneeId: string | null): Promise<Ticket[]>;
   openTickets?(assigneeId: string): Promise<Ticket[]>;
   getTicket(idOrIdentifier: string): Promise<Ticket>;
+  ticketsNamed?(identifiers: string[]): Promise<Ticket[]>;
   comments(ticketId: string): Promise<TicketComment[]>;
   comment(ticketId: string, body: string): Promise<TicketComment>;
   updateComment(commentId: string, body: string): Promise<void>;

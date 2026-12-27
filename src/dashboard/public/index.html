@@ -167,7 +167,13 @@
             <section aria-labelledby="td-attention-title">
               <div class="td-section-head">
                 <h2 id="td-attention-title">Needs you</h2>
-                <button id="td-snoozed" type="button" class="ghost small" aria-expanded="false" hidden></button>
+                <div class="td-section-tools">
+                  <button id="td-snoozed" type="button" class="ghost small" aria-expanded="false" hidden></button>
+                  <div id="td-scope" class="an-range" role="group" aria-label="Whose tickets">
+                    <button type="button" data-scope="mine" data-label="Mine" class="on" aria-pressed="true">Mine</button>
+                    <button type="button" data-scope="all" data-label="Everyone" aria-pressed="false">Everyone</button>
+                  </div>
+                </div>
               </div>
               <ol id="td-attention" class="td-list"></ol>
             </section>
