@@ -8,6 +8,9 @@ export interface RunScope {
   task?: RunTask;
   taskStartedAt?: string;
   stopNote?: string;
+  startOver?: boolean;
+  restarted?: boolean;
+  liftedStops?: number;
 }
 
 export interface RunTask {

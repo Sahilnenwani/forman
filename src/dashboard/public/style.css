@@ -729,6 +729,7 @@ select { height: 28px; padding: 0 8px; font-size: 12px; }
   flex: 1;
   line-height: 1.25;
 }
+.queue-item.is-waiting { border-style: dashed; }
 .queue-tid { font-family: var(--mono); font-weight: 600; color: var(--ink); }
 .queue-repos { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-cancel {
@@ -969,6 +970,7 @@ li.earlier { padding-left: 14px; border-left: 1px solid var(--line); margin-left
 }
 
 [data-status="running"], .st-running { --tone: var(--accent); --tone-soft: var(--accent-soft); }
+[data-status="waiting"], .st-waiting { --tone: var(--warn); --tone-soft: var(--warn-soft); }
 [data-status="review"], .st-review { --tone: var(--review); --tone-soft: var(--review-soft); }
 [data-status="merged"], .st-merged { --tone: var(--merged); --tone-soft: var(--merged-soft); }
 [data-status="done"], .st-done { --tone: var(--ok); --tone-soft: var(--ok-soft); }
@@ -2447,6 +2449,20 @@ details.blocker-row[open] > .blocker-details,
 .start-title { font-weight: 500; font-size: 13px; color: var(--ink); margin-top: 2px; }
 .start-why, .pick-why { font-size: 11.5px; color: var(--muted); }
 .start-error { color: var(--bad); }
+.start-group { list-style: none; margin-top: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.start-group:first-child { margin-top: 0; }
+.start-move { margin-top: 4px; font-size: 11.5px; color: var(--ink-2); }
+button.pick-ask {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .start-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .repo-field {
   flex: 1;
@@ -2979,6 +2995,12 @@ details.blocker-row[open] > .blocker-details,
   border-top-color: var(--accent);
   animation: chat-spin 700ms linear infinite;
 }
+.chat-busy.is-waiting { border-style: dashed; }
+.chat-busy.is-waiting .chat-spinner { border-top-color: var(--line-strong); animation: none; }
+.chat-busy-body { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.chat-busy-body strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.chat-busy-sub { overflow-wrap: anywhere; }
+.chat-busy button { flex-shrink: 0; }
 @keyframes chat-spin {
   to { transform: rotate(360deg); }
 }
@@ -3702,6 +3724,7 @@ button.td-item-head:focus-visible { outline: 2px solid var(--accent); outline-of
 button.td-live, button.td-card { display: grid; gap: 4px; width: 100%; height: auto; padding: 8px 10px; text-align: left; white-space: normal; justify-content: stretch; justify-items: stretch; box-shadow: none; font-weight: 400; }
 .td-live-top, .td-card-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .td-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.td-live.is-waiting .td-dot { background: var(--warn); }
 .td-live-step { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .td-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; margin: 0; }
 .td-tile dt { font-size: 12px; color: var(--ink-2); }

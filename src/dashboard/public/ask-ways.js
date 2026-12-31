@@ -6,9 +6,18 @@ const ASK_WAYS = [
 const askWays = new Map();
 const askLists = { people: null, repos: null };
 
+function repoMove(q) {
+  return q.service && q.service.move;
+}
+
+function firstWay(q) {
+  if (!q.service) return "answer";
+  return repoMove(q) && repoMove(q).yours ? "takeup" : "assign";
+}
+
 function askWay(q) {
   if (!askWays.has(q.id)) {
-    askWays.set(q.id, { mode: q.service ? "assign" : "answer", person: "", comment: q.handOverComment || "", repo: "", note: "", error: "" });
+    askWays.set(q.id, { mode: firstWay(q), person: "", comment: q.handOverComment || "", repo: "", note: "", error: "" });
   }
   return askWays.get(q.id);
 }
@@ -55,7 +64,7 @@ function runRepoNames(q) {
 }
 
 function reposToAdd(q, repos) {
-  const already = runRepoNames(q);
+  const already = repoMove(q) ? [] : runRepoNames(q);
   return repos.filter((r) => !r.readOnly && !r.excluded && !already.includes(lastPart(r.github)));
 }
 
@@ -173,7 +182,8 @@ async function sendTakeUp(q, way, node) {
   showWayError(node, way, "");
   try {
     const res = await post(`/api/questions/${encodeURIComponent(q.id)}/takeup`, { repo: way.repo, note: way.note.trim() });
-    askSettled(q, continuedNotice(`Added ${res.repo} to ${q.ticket}`, res), Boolean(res.resumeError));
+    const lead = repoMove(q) ? `${q.ticket} moved to ${res.repo}` : `Added ${res.repo} to ${q.ticket}`;
+    askSettled(q, continuedNotice(lead, res), Boolean(res.resumeError));
   } catch (err) {
     showWayError(node, way, err.message);
   }
@@ -206,17 +216,32 @@ async function repoOptions(q, way) {
   return repos.map((r) => [r.github, r.name]);
 }
 
+function takeUpTexts(q) {
+  if (repoMove(q)) {
+    return {
+      label: "Repo to work in",
+      send: (repo) => `Continue in ${repo || "this repo"}`,
+      foot: "Foreman moves this run there, makes the change and opens the PR in that repo.",
+    };
+  }
+  return {
+    label: q.service ? `Repo for ${q.service.name}` : "Repo to add to this run",
+    send: (repo) => `Add ${repo || "repo"} and continue`,
+    foot: "Foreman adds this repo to the run, makes the change there too, and opens a PR in each repo.",
+  };
+}
+
 function takeUpPanel(q, way) {
   const panel = el("div", "ask-way");
-  const label = q.service ? `Repo for ${q.service.name}` : "Repo to add to this run";
+  const texts = takeUpTexts(q);
   panel.append(
-    askField(label, askSelect(way, "repo", "Pick a repo", () => repoOptions(q, way))),
+    askField(texts.label, askSelect(way, "repo", "Pick a repo", () => repoOptions(q, way))),
     askField("Anything Foreman should know (optional)", askTextarea(way, "note", 3, 1500)),
     askErrorLine(way),
   );
-  const text = () => (selectedText(panel) ? `Add ${selectedText(panel)} and continue` : "Add repo and continue");
+  const text = () => texts.send(selectedText(panel));
   const go = askSend(panel, text, () => Boolean(way.repo), (node) => sendTakeUp(q, way, node));
-  panel.append(askFoot("Foreman adds this repo to the run, makes the change there too, and opens a PR in each repo.", go));
+  panel.append(askFoot(texts.foot, go));
   return panel;
 }
 
@@ -256,6 +281,6 @@ function askWayNodes(q) {
   const way = askWay(q);
   const body = el("div", "ask-way-body");
   body.append(askWayPanel(q, way));
-  const needs = q.service ? [el("p", "ask-needs", `This needs a change in ${q.service.name}${q.service.repo ? ` (${q.service.repo})` : ""}.`)] : [];
+  const needs = q.service && !repoMove(q) ? [el("p", "ask-needs", `This needs a change in ${q.service.name}${q.service.repo ? ` (${q.service.repo})` : ""}.`)] : [];
   return [...needs, askWaySwitch(q, way, body), body];
 }

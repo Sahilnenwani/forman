@@ -15,6 +15,7 @@ interface ResultEvent {
   is_error?: boolean;
   total_cost_usd?: number;
   num_turns?: number;
+  model?: string;
 }
 
 function parseLine(line: string): ResultEvent | null {
@@ -23,6 +24,14 @@ function parseLine(line: string): ResultEvent | null {
   } catch {
     return null;
   }
+}
+
+const START_EVENT = /"subtype"\s*:\s*"init"/;
+
+export function startedModel(line: string): string | null {
+  if (!START_EVENT.test(line)) return null;
+  const event = parseLine(line);
+  return event?.type === "system" && event.subtype === "init" ? (event.model ?? null) : null;
 }
 
 const RESULT_EVENT = /"type"\s*:\s*"result"/;

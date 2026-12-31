@@ -10,19 +10,22 @@ import { ensureRepoDeps } from "./deps.js";
 import { hasSeen, markSeen } from "./db.js";
 import { holdWork, releaseHold } from "./holds.js";
 import type { Mark, Workspace } from "./git.js";
-import { botLogin, type CheckRun, type CommitStatus, type IssueComment, type Pull, type PullState, type Review, type Thread } from "./github/client.js";
+import { botLogin, type CheckRun, type CommitStatus, type IssueComment, type Pull, type PullRef, type PullState, type Review, type Thread } from "./github/client.js";
 import type { GateFindings } from "./gates.js";
 import { errorMessage, log } from "./log.js";
-import { marker, readMarkers } from "./markers.js";
+import { marker, markReply, pullTicket, readMarkers } from "./markers.js";
 import type { NoticeKind } from "./notifier/notifier.js";
 import { recordReviews } from "./approvals.js";
 import { addJournal, journalFromResult } from "./journal.js";
 import { planToolsFor, routeFixWork, type FixRoute, type PhaseChoice } from "./orchestrator.js";
 import { fixPlanPrompt, fixPrompt, type FixPromptContext } from "./prompts.js";
 import { fixResultSchema, planResultSchema, readResult, type FixResult, type PlanResult } from "./result.js";
-import { contextForTicket, costOf, engineRun, guardFixDiff, runVerify, startBlock, type EngineTaskOverride, type RepoConfig } from "./runner.js";
+import { contextForTicket, costOf, engineRun, guardFixDiff, runVerify, startBlock, thinkRun, type EngineTaskOverride, type RepoConfig } from "./runner.js";
+import { fullReviewRound, optionalRemarks, readyCheck } from "./ready-check.js";
+import { brokeAgain, checkFindings, fixSubject, repeatedFiles, StartOver, startOver, type RoundResult } from "./restart.js";
+import { handledFields, numbered, packFiles, roundHistory, type FixJob, type RoundHistory } from "./round-history.js";
 import { groupRuns } from "./run-groups.js";
-import { activeRuns, checkpoint, endReview, isTicketActive, lastFixRun, liveRuns, loadRuns, reopenReview, runsTrackingPrs, StopError, sumPullCostUsd, ticketRunFor, updateRunReview, withRun, type RunOutcome, type RunRecord } from "./runs.js";
+import { busySlots, checkpoint, endReview, findRun, isTicketActive, lastFixRun, liveRuns, loadRuns, pullsOpenedHere, reopenReview, runsTrackingPrs, StopError, sumPullCostUsd, takeRestart, ticketRunFor, updateRunReview, withRun, type RunOutcome, type RunRecord } from "./runs.js";
 import { PULL_URL, syncPrFacts } from "./pr-facts.js";
 import { allPrsMerged, closedStatus, factDetails, openPrStatuses, openStatus, prStatuses, prUrls, reviewEnd, savePrStatus, type PrStatus } from "./pr-status.js";
 import { formatStagingLinearComment, resolveStagingBaseUrl, runStagingVerification } from "./staging.js";
@@ -33,7 +36,7 @@ import { getTicketInfo, saveTicketInfo } from "./ticket-info.js";
 import { syncTicketOwners } from "./ticket-owners.js";
 import type { VerifyReport } from "./verify.js";
 import { repoFolderName } from "./worktree.js";
-import { decideWatch, newWork, roundCap, notifiedKey, reasonsFor, splitThreads, watermark, type CiFailure, type Handled, type NewWork, type PrComment, type PrSnapshot, type WatchState } from "./watch-decision.js";
+import { awaitsFullReview, decideWatch, newWork, personReplied, roundCap, notifiedKey, reasonsFor, splitThreads, watermark, type CiFailure, type NewWork, type PrComment, type PrSnapshot, type WatchState } from "./watch-decision.js";
 
 export interface WatchOptions {
   dry?: boolean;
@@ -60,27 +63,54 @@ const FAILED_CONCLUSIONS = new Set(["failure", "timed_out"]);
 const FAILED_STATES = new Set(["failure", "error"]);
 const COMMENT_REVIEW_STATES = new Set(["CHANGES_REQUESTED", "COMMENTED"]);
 
-interface WorkerPull {
+interface MarkedPull {
   repo: string;
   pull: Pull;
   ticket: string;
 }
 
-function ticketOf(pull: Pull): string | null {
-  return readMarkers(pull.body).find((m) => m.ticket)?.ticket ?? null;
+interface WorkerPull extends MarkedPull {
+  openedHere: boolean;
+  myLogin: string | null;
 }
 
-async function repoPulls(ctx: Context, repo: string): Promise<WorkerPull[]> {
-  const found: WorkerPull[] = [];
+async function repoPulls(ctx: Context, repo: string): Promise<MarkedPull[]> {
+  const found: MarkedPull[] = [];
   for (const pull of await openOwnPulls(ctx.github, repo)) {
-    const ticket = ticketOf(pull);
+    const ticket = pullTicket(pull.body);
     if (ticket) found.push({ repo, pull, ticket });
   }
   return found;
 }
 
+async function githubLogin(ctx: Context): Promise<string | null> {
+  try {
+    return (await ctx.github.login()).toLowerCase();
+  } catch (err) {
+    log("watcher.login_error", { error: errorMessage(err) });
+    return null;
+  }
+}
+
+function logOthersOnce(pulls: WorkerPull[]): void {
+  for (const wp of pulls) {
+    const key = `watch-only:${wp.pull.url}`;
+    if (wp.openedHere || hasSeen(key)) continue;
+    markSeen(key);
+    log("watcher.look_only", { pr: wp.pull.url, ticket: wp.ticket, author: wp.pull.author });
+  }
+}
+
+async function markOwn(ctx: Context, pulls: MarkedPull[]): Promise<WorkerPull[]> {
+  const opened = pullsOpenedHere();
+  const myLogin = pulls.length === 0 ? null : await githubLogin(ctx);
+  const marked = pulls.map((p) => ({ ...p, myLogin, openedHere: opened.has(p.pull.url) || p.pull.author.toLowerCase() === myLogin }));
+  logOthersOnce(marked);
+  return marked;
+}
+
 async function workerPulls(ctx: Context): Promise<WorkerPull[]> {
-  const found: WorkerPull[] = [];
+  const found: MarkedPull[] = [];
   const failures: unknown[] = [];
   for (const repo of ctx.config.repos) {
     try {
@@ -91,7 +121,7 @@ async function workerPulls(ctx: Context): Promise<WorkerPull[]> {
     }
   }
   if (failures.length > 0 && failures.length === ctx.config.repos.length) throw failures[0];
-  return found;
+  return markOwn(ctx, found);
 }
 
 function sumCost(markers: Record<string, string>[]): number {
@@ -154,39 +184,9 @@ async function loadCi(ctx: Context, wp: WorkerPull): Promise<CiState> {
   }
 }
 
-interface RoundHistory {
-  handled: Handled;
-  lastAt: string | null;
-  failedRound: string | null;
-  failedCount: number;
-  summaries: string[];
-}
-
-function roundMarker(c: IssueComment): Record<string, string> | null {
-  return readMarkers(c.body).find((m) => m.round) ?? null;
-}
-
-function roundHistory(comments: IssueComment[]): RoundHistory {
-  const rounds = comments.filter((c) => roundMarker(c) !== null);
-  const done = rounds.filter((c) => !roundMarker(c)?.failed).at(-1);
-  const last = rounds.at(-1);
-  const m = done ? roundMarker(done) : null;
-  const lastMarker = last ? roundMarker(last) : null;
-  const failedCount = rounds.filter((c) => Boolean(roundMarker(c)?.failed)).length;
-  const summaries = rounds.map((c) => {
-    const rm = roundMarker(c);
-    const num = rm?.round ?? "?";
-    const status = rm?.failed ? "FAILED" : "pushed";
-    const text = c.body.replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim().slice(0, 320);
-    return `Round ${num} (${status}): ${text}`;
-  });
-  return {
-    handled: { seenAt: done ? (m?.seen ?? done.createdAt) : null, ciSha: m?.ci ?? null, conflictSha: m?.conflict ?? null, ciTried: rounds.some((c) => Boolean(roundMarker(c)?.ci)) },
-    lastAt: last?.createdAt ?? null,
-    failedRound: lastMarker?.failed ? (lastMarker.round ?? null) : null,
-    failedCount,
-    summaries,
-  };
+function ownNotes(wp: WorkerPull, comments: IssueComment[]): IssueComment[] {
+  if (!wp.openedHere || wp.myLogin === null) return comments;
+  return comments.filter((c) => c.login.toLowerCase() === wp.myLogin);
 }
 
 async function resolveOutdatedThreads(ctx: Context, threads: Thread[], seenAt: string | null): Promise<Thread[]> {
@@ -194,7 +194,7 @@ async function resolveOutdatedThreads(ctx: Context, threads: Thread[], seenAt: s
   const seenMs = Date.parse(seenAt);
   const kept: Thread[] = [];
   for (const t of threads) {
-    const staleBot = Boolean(t.id && t.isOutdated && t.lastIsBot && Date.parse(t.createdAt) <= seenMs);
+    const staleBot = Boolean(t.id && t.isOutdated && t.lastIsBot && !t.answered && Date.parse(t.createdAt) <= seenMs);
     if (!staleBot || !t.id) {
       kept.push(t);
       continue;
@@ -222,14 +222,16 @@ async function loadState(ctx: Context, wp: WorkerPull, dry: boolean): Promise<Lo
     ctx.github.pullState(repo, pull.number),
   ]);
   const { reviews, comments, threads: rawThreads } = await trustedTalk(ctx.github, repo, { reviews: allReviews, comments: allComments, threads: allThreads });
-  const history = roundHistory(comments);
+  const notes = ownNotes(wp, comments);
+  const history = roundHistory(notes);
   const handled = history.handled;
   const { blocking, nonBlocking } = splitThreads(rawThreads, ctx.rules.review.ignoreNonBlocking);
   const threads = dry ? blocking : await resolveOutdatedThreads(ctx, blocking, handled.seenAt);
   const ci = await loadCi(ctx, wp);
   if (!dry) recordReviews(wp.ticket, pull.url, reviews, bots);
-  const commentMarkers = comments.flatMap((c) => readMarkers(c.body));
-  const roundMarkers = commentMarkers.filter((m) => m.round);
+  const commentMarkers = notes.flatMap((c) => readMarkers(c.body));
+  const fresh = history.freshMarks;
+  const openingCostUsd = history.spentSince ? 0 : sumCost(readMarkers(pull.body));
   const conflictBase = pullState.mergeState === "DIRTY" ? (pull.baseRef || ctx.rules.pr.baseBranch) : null;
   const snap: PrSnapshot = { threads, comments: prComments(comments, reviews), failed: ci.failed, ciPending: ci.pending, conflictBase };
   const work = newWork(snap, handled, pull.headSha);
@@ -244,12 +246,15 @@ async function loadState(ctx: Context, wp: WorkerPull, dry: boolean): Promise<Lo
     ciPending: ci.pending,
     open: threads.length + ci.failed.length + openChangeRequests + (conflictBase ? 1 : 0),
     reasons: reasonsFor(work, handled.seenAt, pull.headSha),
-    rounds: roundMarkers.length,
-    spentUsd: Math.max(sumPullCostUsd(pull.url), sumCost(readMarkers(pull.body)) + sumCost(roundMarkers)),
+    rounds: fresh.length,
+    spentUsd: Math.max(sumPullCostUsd(pull.url, history.spentSince), openingCostUsd + sumCost(fresh)),
     notified: new Set(commentMarkers.filter((m) => m.notified && m.sha).map((m) => notifiedKey(m.notified ?? "", m.sha ?? ""))),
     failingOnBase: ci.failed.filter((f) => f.onBase).map((f) => f.name),
     hasConflict: Boolean(conflictBase),
-    conflictRounds: roundMarkers.filter((m) => m.conflict).length,
+    conflictRounds: fresh.filter((m) => m.conflict).length,
+    checkRounds: fresh.filter((m) => m.review).length,
+    readyCheck: wp.openedHere ? readyCheck(ctx, wp, history, nonBlocking) : "done",
+    waitsForPerson: history.stuckAt !== null && !personReplied(work, history.stuckAt),
   };
   return { state, work, seen: watermark(snap), history, snap, pullState, bots, nonBlockingThreads: nonBlocking };
 }
@@ -269,7 +274,8 @@ function githubHandoffText(kind: NoticeKind, state: WatchState): string {
     const roundsLabel = `${state.rounds} update round${state.rounds === 1 ? "" : "s"}`;
     return `Paused further updates after ${roundsLabel} (${openLabel}). Needs manual review.${baseFailureNote(state.failingOnBase ?? [])}`;
   }
-  return `Needs manual review (${openLabel}).${baseFailureNote(state.failingOnBase ?? [])}`;
+  const unread = state.readyCheck === "used-up" ? " Foreman already read the whole change twice, and the last update came after that, so please read that update by hand." : "";
+  return `Needs manual review (${openLabel}).${unread}${baseFailureNote(state.failingOnBase ?? [])}`;
 }
 
 async function notifyPull(ctx: Context, wp: WorkerPull, kind: NoticeKind, state: WatchState): Promise<void> {
@@ -281,33 +287,15 @@ async function notifyPull(ctx: Context, wp: WorkerPull, kind: NoticeKind, state:
   await ctx.github.addComment(wp.repo, wp.pull.number, `${ghText}\n\n${marker({ notified: kind, sha: state.headSha })}`);
 }
 
-function numbered(title: string, items: string[]): string {
-  if (items.length === 0) return "";
-  return `${title}\n${items.map((item, i) => `${i + 1}. ${item}`).join("\n")}`;
+function reviewFields(job: FixJob, readAlready: boolean): Record<string, string | number> {
+  const strikes = packFiles(job.strikes ?? []);
+  return { ...(strikes ? { strikes } : {}), ...(readAlready ? { noreview: 1 } : {}) };
 }
 
-interface FixJob {
-  round: number;
-  reasons: string[];
-  work: NewWork;
-  mergeBaseSha?: string;
-  seen: string | null;
-  failedRounds: number;
-  priorRounds: string[];
-}
-
-function handledFields(job: FixJob, start: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (job.seen) out.seen = job.seen;
-  if (job.work.failed.length > 0) out.ci = start;
-  if (job.work.conflictBase) out.conflict = start;
-  return out;
-}
-
-function roundComment(job: FixJob, result: FixResult, _costUsd: number, sha: string, start: string, note: string, failed = false): string {
+function roundComment(job: FixJob, result: FixResult, _costUsd: number, sha: string, start: string, note: string, failed = false, readAlready = false): string {
   const mark = failed
     ? marker({ round: job.round, sha, failed: 1 })
-    : marker({ round: job.round, sha, ...handledFields(job, start) });
+    : marker({ round: job.round, sha, ...handledFields(job, start), ...reviewFields(job, readAlready) });
   const shortSha = sha ? sha.slice(0, 7) : "";
   const heading = failed
     ? "Could not push follow-up changes."
@@ -359,7 +347,7 @@ async function replyToThreads(ctx: Context, threads: Thread[], result: FixResult
     const isFixed = explicit ? explicit.action === "fixed" : true;
     const body = threadReplyBody(explicit, short);
     try {
-      await ctx.github.replyThread(t.id, body);
+      await ctx.github.replyThread(t.id, markReply(body));
       if (isFixed) await ctx.github.resolveThread(t.id);
     } catch (err) {
       log("watcher.thread_reply_error", { thread: t.id, error: errorMessage(err) });
@@ -397,11 +385,11 @@ interface FixCommit extends Mark {
 async function commitFix(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace, start: string): Promise<FixCommit> {
   if (await ctx.git.isMerging(ws)) {
     const base = job.work.conflictBase;
-    const msg = base ? `merge: resolve conflicts with ${base} (${wp.ticket})` : `fix: address review findings round ${job.round} (${wp.ticket})`;
+    const msg = base ? `merge: resolve conflicts with ${base} (${wp.ticket})` : fixSubject(job.round, wp.ticket);
     const committed = await ctx.git.finishMerge(ws, msg);
     return { ws, sha: await ctx.git.head(ws), committed, diffBase: job.mergeBaseSha ?? start };
   }
-  const committed = await ctx.git.squashSince(ws, start, `fix: address review findings round ${job.round} (${wp.ticket})`);
+  const committed = await ctx.git.squashSince(ws, start, fixSubject(job.round, wp.ticket));
   return { ws, sha: await ctx.git.head(ws), committed, diffBase: start };
 }
 
@@ -428,8 +416,8 @@ async function buildFixPromptContext(ctx: Context, wp: WorkerPull, job: FixJob, 
     baseBranch,
     ticketTitle,
     ticketDescription,
-    priorRounds: job.priorRounds,
-    failedRounds: job.failedRounds,
+    priorRounds: job.history.summaries,
+    failedRounds: job.history.failedCount,
     approachAudit,
   };
 }
@@ -459,7 +447,7 @@ async function runFixPlan(
   });
   let costUsd = 0;
   try {
-    const run = await engineRun(ctx, ws, fixPlanPrompt(wp.ticket, work, planPath, job.round, fixCtx), planBudget, fixOverride(route.plan, route.approachAudit ? "fix-audit" : "fix-plan", tools));
+    const run = await thinkRun(ctx, [ws], fixPlanPrompt(wp.ticket, work, planPath, job.round, fixCtx), planBudget, fixOverride(route.plan, route.approachAudit ? "fix-audit" : "fix-plan", tools));
     costUsd = run.costUsd;
     const plan = readResult(planPath, planResultSchema);
     if (plan.rootCause.trim()) {
@@ -490,11 +478,11 @@ function fixExecutorChoice(route: FixRoute, plan: PlanResult | null): PhaseChoic
 
 async function runFixAgent(ctx: Context, wp: WorkerPull, job: FixJob, work: NewWork, ws: Workspace, resultPath: string, budgetUsd: number): Promise<{ costUsd: number; blockedReason: string | null }> {
   if (!ctx.rules.orchestrator.enabled || ctx.engine.name !== "claude-code") {
-    const fixCtx = await buildFixPromptContext(ctx, wp, job, job.round >= 2 || job.failedRounds >= 2);
+    const fixCtx = await buildFixPromptContext(ctx, wp, job, job.round >= 2 || job.history.failedCount >= 2);
     const run = await engineRun(ctx, ws, fixPrompt(wp.ticket, work, resultPath, job.round, undefined, fixCtx), budgetUsd);
     return { costUsd: run.costUsd, blockedReason: null };
   }
-  const route = routeFixWork(work, job.round, ctx.rules, job.failedRounds);
+  const route = routeFixWork(work, job.round, ctx.rules, job.history.failedCount);
   const fixCtx = await buildFixPromptContext(ctx, wp, job, route.approachAudit);
   const auditTag = route.approachAudit ? " + approach audit" : "";
   const summary = route.plan
@@ -503,6 +491,8 @@ async function runFixAgent(ctx: Context, wp: WorkerPull, job: FixJob, work: NewW
   addJournal({ ticket: wp.ticket, kind: "decision", text: summary, why: route.reason, by: "orchestrator", source: "foreman" });
 
   const planned = await runFixPlan(ctx, wp, job, work, ws, route, budgetUsd, fixCtx);
+  if (route.approachAudit && !planned.plan) return { costUsd: planned.costUsd, blockedReason: "the approach check did not finish, and patching again without it is how a pull request goes in circles" };
+  if (planned.plan?.approachVerdict === "redesign") throw new StartOver("the approach check found that this version is built the wrong way", planned.plan.approachAuditReason);
   if (planned.plan?.approachVerdict === "escalate" || planned.plan?.status === "blocked") {
     const reason = planned.plan.approachAuditReason || planned.plan.blockedReason || "approach audit recommends human decision";
     return { costUsd: planned.costUsd, blockedReason: `approach audit escalated to human: ${reason}` };
@@ -541,7 +531,7 @@ async function applyFix(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace
   const sha = pushed ? fix.sha : start;
   if (!held) await replyToThreads(ctx, job.work.threads, result, pushed ? sha : null);
   log("watcher.round", { pr: wp.pull.url, round: job.round, committed, pushed, held, costUsd: run.costUsd });
-  return roundComment(job, result, run.costUsd, sha, start, holdNote(report, gates), held);
+  return roundComment(job, result, run.costUsd, sha, start, holdNote(report, gates), held, !pushed);
 }
 
 async function applyCleanMerge(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace, start: string): Promise<string> {
@@ -569,18 +559,47 @@ async function applyCleanMerge(ctx: Context, wp: WorkerPull, job: FixJob, ws: Wo
     tests: report.commands.filter((c) => !report.failures.some((f) => f.command === c)),
   });
   log("watcher.round", { pr: wp.pull.url, round: job.round, committed, pushed, held, costUsd: 0, cleanMerge: true });
-  return roundComment(job, result, 0, sha, start, holdNote(report, gates), held);
+  return roundComment(job, result, 0, sha, start, holdNote(report, gates), held, true);
 }
 
-async function roundBody(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace, start: string, budgetUsd: number, cleanMergeOnly: boolean): Promise<{ body: string; outcome: RunOutcome }> {
+async function roundBody(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace, start: string, budgetUsd: number, cleanMergeOnly: boolean): Promise<RoundResult> {
   try {
     const body = cleanMergeOnly ? await applyCleanMerge(ctx, wp, job, ws, start) : await applyFix(ctx, wp, job, ws, start, budgetUsd);
     return { body, outcome: { status: "done", detail: `review fix round ${job.round}`, pr: wp.pull.url } };
   } catch (err) {
-    if (err instanceof StopError) throw err;
+    if (err instanceof StopError || err instanceof StartOver) throw err;
     await ctx.git.abortMerge(ws).catch(() => undefined);
     const body = failedRoundComment(job.round, errorMessage(err), costOf(err), start);
     return { body, outcome: { status: "failed", detail: errorMessage(err), pr: wp.pull.url } };
+  }
+}
+
+async function mergeAndFix(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace, start: string, budgetUsd: number): Promise<RoundResult> {
+  const { conflictBase, threads, comments, failed } = job.work;
+  if (!conflictBase) return roundBody(ctx, wp, job, ws, start, budgetUsd, false);
+  const mergeBaseSha = await ctx.git.fetchBranch(ws, conflictBase);
+  const merge = await ctx.git.startMerge(ws, conflictBase, mergeBaseSha);
+  log("watcher.merge_started", { pr: wp.pull.url, base: conflictBase, clean: merge.clean, conflicted: merge.conflicted });
+  const cleanMergeOnly = merge.clean && threads.length === 0 && comments.length === 0 && failed.length === 0;
+  return roundBody(ctx, wp, { ...job, mergeBaseSha, work: { ...job.work, conflictFiles: merge.conflicted } }, ws, start, budgetUsd, cleanMergeOnly);
+}
+
+function restartCause(err: unknown, round: number): StartOver | null {
+  if (err instanceof StartOver) return err;
+  const stopped = err instanceof StopError ? takeRestart() : null;
+  return stopped ? new StartOver(`the supervisor stopped fix round ${round}: ${stopped}`) : null;
+}
+
+async function patchRound(ctx: Context, wp: WorkerPull, job: FixJob, ws: Workspace, start: string, budgetUsd: number): Promise<RoundResult> {
+  const check = await checkFindings(ctx, wp, job, ws);
+  const again = repeatedFiles(check, job);
+  if (again.length > 0) return startOver(ctx, wp, job, ws, start, brokeAgain(again));
+  try {
+    return await mergeAndFix(ctx, wp, { ...job, strikes: check.strikes }, ws, start, budgetUsd);
+  } catch (err) {
+    const cause = restartCause(err, job.round);
+    if (!cause) throw err;
+    return startOver(ctx, wp, job, ws, start, cause);
   }
 }
 
@@ -592,17 +611,9 @@ async function fixRound(ctx: Context, wp: WorkerPull, job: FixJob, state: WatchS
     const start = await ctx.git.head(ws);
     if (start !== wp.pull.headSha) throw new Error("branch moved while cloning, retry next pass");
     await ensureRepoDeps(ws.repoDir, repoConfig(ctx, wp.repo) ?? {});
-    let activeJob = job;
-    let cleanMergeOnly = false;
-    if (job.work.conflictBase) {
-      const mergeBaseSha = await ctx.git.fetchBranch(ws, job.work.conflictBase);
-      const merge = await ctx.git.startMerge(ws, job.work.conflictBase, mergeBaseSha);
-      activeJob = { ...job, mergeBaseSha, work: { ...job.work, conflictFiles: merge.conflicted } };
-      cleanMergeOnly = merge.clean && job.work.threads.length === 0 && job.work.comments.length === 0 && job.work.failed.length === 0;
-      log("watcher.merge_started", { pr: wp.pull.url, base: job.work.conflictBase, clean: merge.clean, conflicted: merge.conflicted });
-    }
     const budgetUsd = ctx.rules.limits.costCapUsd - state.spentUsd;
-    const { body, outcome } = await roundBody(ctx, wp, activeJob, ws, start, budgetUsd, cleanMergeOnly);
+    const runRound = job.fullReview ? fullReviewRound : patchRound;
+    const { body, outcome } = await runRound(ctx, wp, job, ws, start, budgetUsd);
     await ctx.github.addComment(wp.repo, wp.pull.number, body);
     return outcome;
   } finally {
@@ -627,8 +638,8 @@ async function startFix(ctx: Context, wp: WorkerPull, job: FixJob, state: WatchS
     log("watcher.skip_active", { pr: wp.pull.url, ticket: wp.ticket });
     return;
   }
-  if (activeRuns() >= ctx.rules.limits.maxConcurrentRuns) {
-    log("watcher.at_capacity", { pr: wp.pull.url, active: activeRuns(), limit: ctx.rules.limits.maxConcurrentRuns });
+  if (busySlots() >= ctx.rules.limits.maxConcurrentRuns) {
+    log("watcher.at_capacity", { pr: wp.pull.url, active: busySlots(), limit: ctx.rules.limits.maxConcurrentRuns });
     return;
   }
   const blocked = startBlock(ctx);
@@ -647,17 +658,24 @@ async function startFix(ctx: Context, wp: WorkerPull, job: FixJob, state: WatchS
 
 function canPromoteDraft(ctx: Context, ticket: string, pull: PullState, loaded: Loaded): boolean {
   if (!pull.draft || !pull.id || ctx.rules.pr.draft) return false;
-  if (auditBlocks(latestAudit(ticket))) return false;
+  if (auditBlocks(latestAudit(ticket)) || awaitsFullReview(loaded.state) || loaded.state.waitsForPerson) return false;
   if (pull.mergeState === "DIRTY" || pull.changesBy.length > 0) return false;
   return loaded.snap.threads.length === 0 && loaded.snap.failed.length === 0 && !loaded.snap.ciPending && loaded.state.reviewedHead;
 }
 
+async function lookOnly(ctx: Context, wp: WorkerPull, opts: WatchOptions): Promise<void> {
+  if (opts.dry) return;
+  releaseHold(wp.ticket, wp.pull.url);
+  await recordStatus(ctx, wp, await loadState(ctx, wp, true));
+}
+
 async function watchPull(ctx: Context, wp: WorkerPull, opts: WatchOptions): Promise<void> {
   const tctx = contextForTicket(ctx, wp.ticket);
+  if (!wp.openedHere) return lookOnly(tctx, wp, opts);
   const loaded = await loadState(tctx, wp, opts.dry === true);
   const { state } = loaded;
   const action = decideWatch(state, tctx.rules.limits);
-  log("watcher.decide", { pr: wp.pull.url, action: action.kind, open: state.open, rounds: state.rounds, reasons: state.reasons, dry: opts.dry === true });
+  log("watcher.decide", { pr: wp.pull.url, action: action.kind, open: state.open, rounds: state.rounds, readyCheck: state.readyCheck, reasons: state.reasons, dry: opts.dry === true });
   if (opts.dry) return;
   await recordStatus(tctx, wp, loaded).catch((err: unknown) => log("watcher.status_error", { pr: wp.pull.url, error: errorMessage(err) }));
   if (action.kind === "notify") await notifyPull(tctx, wp, action.notice, state);
@@ -675,17 +693,18 @@ async function watchPull(ctx: Context, wp: WorkerPull, opts: WatchOptions): Prom
       reasons,
       work: loaded.work,
       seen: loaded.seen,
-      failedRounds: loaded.history.failedCount,
-      priorRounds: loaded.history.summaries,
+      history: loaded.history,
+      ...(action.fullReview ? { fullReview: optionalRemarks(loaded.nonBlockingThreads) } : {}),
     },
     state,
   );
 }
 
 function capNote(ctx: Context, state: WatchState): string | null {
-  if (state.open === 0) return null;
+  if (state.waitsForPerson) return "Foreman stopped and asked you on the pull request. Reply there, or finish it by hand";
+  if (state.open === 0 && !awaitsFullReview(state)) return null;
   const cap = roundCap(state, ctx.rules.limits);
-  if (cap.reached) {
+  if (state.open > 0 && cap.reached) {
     const label = cap.setting === "conflictRounds" ? "Conflict update" : "Fix round";
     return `${label} limit reached (${cap.used}/${cap.max}). Raise limits.${cap.setting} in the Rules tab or finish manually`;
   }
@@ -707,7 +726,7 @@ async function recordStatus(ctx: Context, wp: WorkerPull, loaded: Loaded): Promi
     await cleanupClosedRepo(ctx, wp.ticket, wp.repo);
     return;
   }
-  if (canPromoteDraft(ctx, wp.ticket, pull, loaded) && pull.id) {
+  if (wp.openedHere && canPromoteDraft(ctx, wp.ticket, pull, loaded) && pull.id) {
     try {
       await ctx.github.markPullReady(pull.id);
       pull = { ...pull, draft: false };
@@ -718,9 +737,9 @@ async function recordStatus(ctx: Context, wp: WorkerPull, loaded: Loaded): Promi
   }
   const { snap, state, work, bots, nonBlockingThreads } = loaded;
   const details = factDetails(snap, pull.changesBy, nonBlockingThreads);
-  const cappedReason = capNote(ctx, state);
+  const cappedReason = wp.openedHere ? capNote(ctx, state) : null;
   const pendingReviewers = new Set(work.comments.map((c) => botLogin(c.author)));
-  const facts = { threads: snap.threads.length, failed: snap.failed.map((f) => f.name), ciPending: snap.ciPending, reviewedHead: state.reviewedHead, reviewers: [...bots], bots, pull, details, cappedReason, pendingReviewers };
+  const facts = { threads: snap.threads.length, failed: snap.failed.map((f) => f.name), ciPending: snap.ciPending, reviewedHead: state.reviewedHead, reviewers: [...bots], bots, pull, details, cappedReason, pendingReviewers, fullReviewDue: awaitsFullReview(state) };
   savePrStatus(openStatus(wp.pull.url, wp.repo, wp.ticket, facts));
 }
 
@@ -856,6 +875,7 @@ function preQaStatuses(ctx: Context): Set<string> {
 }
 
 const DEPLOY_WAIT_MS = 3 * 24 * 60 * 60 * 1000;
+const QUICK_HAND_OVER_MS = 30 * 60 * 1000;
 
 function sourceStatuses(ctx: Context): Set<string> {
   const deployed = ctx.rules.statuses.deployed;
@@ -954,6 +974,21 @@ async function settleReview(ctx: Context, run: RunRecord, watched: Set<string>, 
   }
 }
 
+const settlingTickets = new Set<string>();
+
+async function settleOnce(ctx: Context, run: RunRecord, watched: Set<string>, since: string): Promise<void> {
+  const key = run.ticket.toUpperCase();
+  if (settlingTickets.has(key)) return;
+  settlingTickets.add(key);
+  try {
+    await settleReview(ctx, findRun(run.id) ?? run, watched, since);
+  } catch (err) {
+    log("watcher.review_error", { run: run.id, error: errorMessage(err) });
+  } finally {
+    settlingTickets.delete(key);
+  }
+}
+
 async function syncMissingTicketInfo(ctx: Context, runs: RunRecord[]): Promise<void> {
   const seen = new Set<string>();
   let fetched = 0;
@@ -974,7 +1009,7 @@ async function settleReviews(ctx: Context, watched: Set<string>, since: string):
   const refreshed = new Set<string>(watched);
   const runs = runsTrackingPrs();
   for (const run of runs) {
-    await settleReview(ctx, run, refreshed, since).catch((err: unknown) => log("watcher.review_error", { run: run.id, error: errorMessage(err) }));
+    await settleOnce(ctx, run, refreshed, since);
     for (const url of prUrls(run.pr)) refreshed.add(url);
   }
   for (const stale of openPrStatuses()) {
@@ -983,6 +1018,50 @@ async function settleReviews(ctx: Context, watched: Set<string>, since: string):
     await refreshUnwatched(ctx, stale.pr, stale.ticket).catch((err: unknown) => log("watcher.stale_pr_error", { pr: stale.pr, error: errorMessage(err) }));
   }
   await syncMissingTicketInfo(ctx, runs);
+}
+
+async function closedSinceLastLook(ctx: Context): Promise<PrStatus[]> {
+  const open = openPrStatuses().filter((s) => !isTicketActive(s.ticket));
+  const refs: PullRef[] = [];
+  for (const { pr } of open) {
+    const ref = pullRef(pr);
+    if (ref) refs.push({ url: pr, ...ref });
+  }
+  if (refs.length === 0) return [];
+  const states = await ctx.github.pullStates(refs);
+  return open.filter((s) => (states.get(s.pr) ?? "OPEN") !== "OPEN");
+}
+
+function waitsForHandOver(ctx: Context, run: RunRecord): boolean {
+  if (!ctx.rules.statuses.merged || hasSeen(qaMoveKey(run.id))) return false;
+  return Date.now() - mergedAt(run) < QUICK_HAND_OVER_MS;
+}
+
+function needsSettling(ctx: Context, run: RunRecord, closed: Set<string>): boolean {
+  if (isTicketActive(run.ticket)) return false;
+  const urls = prUrls(run.pr);
+  if (urls.some((url) => closed.has(url))) return true;
+  const statuses = prStatuses(urls);
+  if (statuses.length < urls.length || statuses.some((s) => s.state === "open")) return false;
+  return run.status === "review" || (allPrsMerged(urls, statuses) && waitsForHandOver(ctx, run));
+}
+
+export async function watchMerges(ctx: Context): Promise<void> {
+  if (readControl().halted) return;
+  const since = new Date().toISOString();
+  const closed = await closedSinceLastLook(ctx);
+  const closedUrls = new Set(closed.map((s) => s.pr));
+  const settled = new Set<string>();
+  for (const run of runsTrackingPrs()) {
+    if (!needsSettling(ctx, run, closedUrls)) continue;
+    const urls = prUrls(run.pr);
+    await settleOnce(ctx, run, new Set(urls.filter((url) => !closedUrls.has(url))), since);
+    for (const url of urls) settled.add(url);
+  }
+  for (const { pr, ticket } of closed) {
+    if (settled.has(pr) || isTicketActive(ticket)) continue;
+    await refreshUnwatched(ctx, pr, ticket).catch((err: unknown) => log("watcher.stale_pr_error", { pr, error: errorMessage(err) }));
+  }
 }
 
 async function syncOwners(ctx: Context, pulls: WorkerPull[]): Promise<void> {

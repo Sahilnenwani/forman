@@ -3,7 +3,7 @@ import type { Context } from "./context.js";
 import { Lease } from "./lease.js";
 import { log } from "./log.js";
 import { claimIdOf, claimOf, saveClaim } from "./claim-store.js";
-import { joinRepos, readMarkers, sameRepos, TAKEN_UP } from "./markers.js";
+import { joinRepos, pullTicket, sameRepos, TAKEN_UP } from "./markers.js";
 import { findQuestion, lastAnswerIndex, pendingQuestion } from "./questions.js";
 import { noteStartProblem } from "./start-problems.js";
 import { saveTicketInfo } from "./ticket-info.js";
@@ -20,7 +20,7 @@ const CLAIM_RACE_WINDOW_MS = 2 * 60 * 1000;
 
 async function openPullIn(ctx: Context, repo: string, identifier: string): Promise<string | null> {
   const pulls = await openOwnPulls(ctx.github, repo);
-  const match = pulls.find((p) => readMarkers(p.body).some((m) => m.ticket === identifier));
+  const match = pulls.find((p) => pullTicket(p.body) === identifier);
   return match?.url ?? null;
 }
 

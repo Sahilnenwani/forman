@@ -25,6 +25,7 @@ export interface StagingDetails {
   smokePassed?: boolean;
   smokeOutput?: string;
   error?: string;
+  stopped?: boolean;
 }
 
 export interface StagingCheckRecord {

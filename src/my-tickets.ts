@@ -1,18 +1,17 @@
 import { createFolderPool, type CheckFolders } from "./check-folders.js";
-import { openPullFor } from "./claim.js";
 import type { Context } from "./context.js";
 import { readControl } from "./control.js";
 import { capReason, usageToday } from "./guardrails.js";
 import { clip, errorMessage, log } from "./log.js";
-import { StartRefused, type ManualStart } from "./manual.js";
+import type { ManualStart } from "./manual.js";
 import { createMapQueue } from "./map-queue.js";
 import { withoutMarkers } from "./markers.js";
 import { recordModelPhase } from "./model-phases.js";
 import { fallbackFor, resolvePhaseEffort, slotEffort } from "./orchestrator.js";
 import { openPrStatuses, prStatuses, prUrls, type PrStatus } from "./pr-status.js";
-import { findQuestion, pendingQuestion } from "./questions.js";
 import { queuePosition } from "./queue-store.js";
 import { isTicketActive, loadRuns, type RunRecord } from "./runs.js";
+import { isInFlow, isOtherTeam, isStartStatus, refuseUnstartable, refuseWrongPlace, StartRefused } from "./start-check.js";
 import type { TicketAnswer, TicketCheck, TicketGroup } from "./ticket-check-schema.js";
 import { CHECK_PHASE, savedCheck, saveAnswers, savedChecks, saveCheck, saveChoice, withCheckSpend, type SavedCheck } from "./ticket-check-store.js";
 import { createHandOver, createTicketPeople, personNamed, type HandOver } from "./ticket-people.js";
@@ -79,8 +78,6 @@ export interface ApproveInput {
   moveStatus: boolean;
 }
 
-const LIVE_STATUSES = ["Deployed in Production"];
-
 export interface MyTicketDetails {
   ticket: string;
   description: string;
@@ -96,23 +93,6 @@ export interface MyTicketsControl {
   approve(ticket: string, input: ApproveInput): Promise<{ starting: string }>;
   answer(ticket: string, answers: TicketAnswer[]): Promise<{ queued: string[] }>;
   assign(ticket: string, input: HandOver): Promise<{ ticket: string; assignee: string }>;
-}
-
-function same(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
-
-function isStartStatus(ctx: Context, status: string): boolean {
-  return ctx.rules.pick.statuses.some((s) => same(s, status));
-}
-
-function isOtherTeam(ctx: Context, id: string): boolean {
-  return !id.toUpperCase().startsWith(`${ctx.rules.pick.team.toUpperCase()}-`);
-}
-
-function isInFlow(ctx: Context, status: string): boolean {
-  const { done, merged, deployed } = ctx.rules.statuses;
-  return [done, merged, deployed, ...LIVE_STATUSES].some((s) => Boolean(s) && same(s as string, status));
 }
 
 function checkBlock(ctx: Context): string | null {
@@ -236,21 +216,6 @@ function approvedCheck(saved: SavedCheck | null, ticket: Ticket): TicketCheck {
   return saved.result;
 }
 
-function refuseLocally(ctx: Context, ticket: Ticket, moveStatus: boolean): void {
-  const id = ticket.identifier;
-  if (isOtherTeam(ctx, id)) throw new StartRefused(`Foreman works on ${ctx.rules.pick.team} tickets only, and ${id} is on another team`);
-  if (!isStartStatus(ctx, ticket.status) && !moveStatus) throw new StartRefused(`${id} is in "${ticket.status}". Foreman starts from ${ctx.rules.pick.statuses[0]}.`);
-}
-
-async function refuseUnstartable(ctx: Context, ticket: Ticket, repos: string[]): Promise<void> {
-  const id = ticket.identifier;
-  const githubs = ctx.config.repos.filter((r) => repos.includes(r.name)).map((r) => r.github);
-  const waiting = pendingQuestion(await ctx.tracker.comments(ticket.id));
-  if (waiting && findQuestion(waiting.id)?.status !== "answered") throw new StartRefused(`${id} has a question waiting for your answer`);
-  const open = await openPullFor(ctx, githubs, id);
-  if (open) throw new StartRefused(`${id} already has an open Foreman PR: ${open}`);
-}
-
 function suggestedPerson(people: TrackerPerson[], check: TicketCheck | null): MyTicket["suggested"] {
   const person = check ? personNamed(people, check.assignee) : null;
   return person ? { id: person.id, name: person.name } : null;
@@ -360,7 +325,7 @@ export function createMyTickets(current: () => Context, manual: Pick<ManualStart
     const ctx = current();
     const fresh = await ctx.tracker.getTicket(id);
     const check = approvedCheck(savedCheck(id), fresh);
-    refuseLocally(ctx, fresh, input.moveStatus);
+    refuseWrongPlace(ctx, fresh, input.moveStatus);
     await refuseUnstartable(ctx, fresh, check.repos);
     try {
       await startApproved(ctx, fresh, check, input.notes, stage);
@@ -436,7 +401,7 @@ export function createMyTickets(current: () => Context, manual: Pick<ManualStart
       const mine = await requireMine(id);
       const { repos } = approvedCheck(savedCheck(id), mine);
       requireIdle(id);
-      refuseLocally(current(), mine, input.moveStatus);
+      refuseWrongPlace(current(), mine, input.moveStatus);
       log("tickets.approved", { ticket: id, repos, by: "dashboard" });
       starts.begin(id, (stage) => startInBackground(id, input, stage));
       return { starting: id };

@@ -140,19 +140,31 @@ function issueLine(n: ReviewNote): string {
   return `(${n.severity}) \`${where}\`: ${n.problem}`;
 }
 
+const UNFINISHED_REVIEW = "The final review did not finish, so read this change by hand.";
+const EDITED_AFTER_REVIEW = "Code changed after this review, so the last edits were not covered by it.";
+const FINISHED_LATER = "The final review finished after this pull request was opened. Its result is in the comments below.";
+
+export function saysUnread(body: string): boolean {
+  return body.includes(UNFINISHED_REVIEW) || body.includes(EDITED_AFTER_REVIEW);
+}
+
+export function markRead(body: string): string {
+  return body.replace(UNFINISHED_REVIEW, FINISHED_LATER).replace(EDITED_AFTER_REVIEW, FINISHED_LATER);
+}
+
 function reviewParts(audit: FinalAudit): string[] {
   const parts: string[] = [];
   if (audit.risk) parts.push(`Risk: ${audit.risk}.${audit.riskReason ? ` ${audit.riskReason}` : ""}`);
   if (audit.openIssues.length > 0) parts.push(`Still open:\n${numbered(audit.openIssues.map(issueLine))}`);
   if (audit.unread.length > 0) parts.push(`Not covered by the review, please read these by hand:\n${numbered(audit.unread.map((f) => `\`${f}\``))}`);
-  if (audit.changedAfter) parts.push("Code changed after this review, so the last edits were not covered by it.");
+  if (audit.changedAfter) parts.push(EDITED_AFTER_REVIEW);
   if (auditBlocks(audit)) parts.push("This PR stays a draft until a person has checked the open points above and marks it ready.");
   return parts;
 }
 
 export function auditSection(audit: FinalAudit | null): string {
   if (!audit) return "";
-  if (audit.status !== "done") return "## Final review\nThe final review did not finish, so read this change by hand.";
+  if (audit.status !== "done") return `## Final review\n${UNFINISHED_REVIEW}`;
   const parts: string[] = [];
   if (audit.requirements.length > 0) parts.push(`## Requirements\n${numbered(audit.requirements.map(requirementLine))}`);
   const review = reviewParts(audit);

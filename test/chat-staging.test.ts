@@ -29,7 +29,8 @@ import { planPrompt } from "../src/prompts.js";
 import { enqueueRun, listQueue, removeQueued } from "../src/queue-store.js";
 import { fixResultSchema, planResultSchema } from "../src/result.js";
 import { groupFor, groupRuns } from "../src/run-groups.js";
-import { isPushBranchRejected, resolveTargetRepoNames } from "../src/runner.js";
+import { resolveTargetRepoNames } from "../src/repo-switch.js";
+import { isPushBranchRejected } from "../src/runner.js";
 import { closeSupersededQuestionRuns, promoteRunToReview, runsTrackingPrs, setRunStatus } from "../src/runs.js";
 import { readModelSettings, readOutboundSettings, saveModelSettings, saveOutboundSettings } from "../src/rules-file.js";
 import { buildStagingEnv, collectValidShots, findPreviewUrl, formatStagingLinearComment, formatStagingPrSection, parseDotenv, runStagingVerification, stagingVerifyPrompt } from "../src/staging.js";
@@ -309,6 +310,7 @@ describe("staging settings persistence and run grouping", () => {
         blockedReason: null,
         notNeededReason: null,
         targetRepos: [],
+        switchNote: null,
         understanding: "",
         purpose: "",
         decisions: [],
@@ -328,7 +330,7 @@ describe("staging settings persistence and run grouping", () => {
     expect(body).not.toContain("cost=");
     expect(body).not.toContain("3.45");
     expect(body).not.toContain("Worker checks");
-    expect(body).toContain("<!-- foreman ticket=ENG-9202 -->");
+    expect(body).toContain("<!-- foreman task=ENG-9202 -->");
 
     const prompt = planPrompt(
       { id: "t1", identifier: "ENG-9202", title: "Fix banner", description: "Update copy", status: "Todo", assigneeId: null, labels: [], estimate: 1, url: "" },
@@ -743,7 +745,7 @@ describe("staging settings persistence and run grouping", () => {
       "https://github.com/Acme-Inc/shop-core/pull/486",
     );
     expect(body).toContain("Follow-up to: https://github.com/Acme-Inc/shop-core/pull/486");
-    expect(body).toContain("<!-- foreman ticket=ENG-3037 -->");
+    expect(body).toContain("<!-- foreman task=ENG-3037 -->");
 
     const now = new Date().toISOString();
     db()

@@ -19,6 +19,7 @@ export interface Tracker {
   openTickets?(assigneeId: string): Promise<Ticket[]>;
   getTicket(idOrIdentifier: string): Promise<Ticket>;
   ticketsNamed?(identifiers: string[]): Promise<Ticket[]>;
+  searchTickets?(query: string, team: string, limit: number): Promise<Ticket[]>;
   comments(ticketId: string): Promise<TicketComment[]>;
   comment(ticketId: string, body: string): Promise<TicketComment>;
   updateComment(commentId: string, body: string): Promise<void>;

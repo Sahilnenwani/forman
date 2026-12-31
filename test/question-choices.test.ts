@@ -9,7 +9,7 @@ import type { Context } from "../src/context.js";
 import { createDashboard } from "../src/dashboard/server.js";
 import type { ManualStart } from "../src/manual.js";
 import { createQuestionChoices } from "../src/question-choices.js";
-import { findQuestion, openQuestions, questionBody, questionThreads, saveQuestion, syncQuestions, wasHandedOver } from "../src/questions.js";
+import { agreedRepos, findQuestion, openQuestions, questionBody, questionThreads, saveQuestion, syncQuestions, wasHandedOver } from "../src/questions.js";
 import type { RepoChoice } from "../src/repo-catalog.js";
 import { questionSchema, type NeededService } from "../src/result.js";
 import { findRun, saveRun } from "../src/runs.js";
@@ -22,6 +22,8 @@ const TOKEN = "dashboard-secret-token";
 const ID = "abcd1234";
 const RUN = "cccc0001";
 const SERVICE: NeededService = { name: "the pricing service", repo: "acme/pricing", comment: "The total comes back without tax." };
+
+const MOVE: NeededService = { ...SERVICE, name: "pricing", move: { repos: ["acme/pricing"], small: true, yours: false } };
 
 const ticket: Ticket = {
   id: "t1", identifier: "SHOP-7", title: "Fix the total", description: "", status: "Todo", assigneeId: "me", labels: ["foreman"], estimate: 1, url: "https://linear/SHOP-7",
@@ -79,6 +81,11 @@ describe("what the agent says it needs", () => {
     expect(questionSchema.parse({ ...base, service: { name: "pricing" } }).service).toEqual({ name: "pricing", repo: "", comment: "" });
     expect(questionSchema.parse({ ...base, service: { repo: 4 } })).toMatchObject({ text: "Wait?", service: null });
     expect(questionSchema.parse(base).service).toBeNull();
+  });
+
+  it("does not let the agent offer a move by itself", () => {
+    const asked = { kind: "approval", text: "Wait?", service: { name: "pricing", move: { repos: ["acme/pricing"], small: true, yours: true } } };
+    expect(questionSchema.parse(asked).service).toEqual({ name: "pricing", repo: "", comment: "" });
   });
 
   it("suggests the agent's comment, or drafts one from the question", () => {
@@ -174,6 +181,22 @@ describe("letting Foreman take it up", () => {
     expect(saved.answer).toContain("Keep the old field.");
   });
 
+  it("moves the run instead of adding the repo when the fix belongs elsewhere", async () => {
+    seed("approval", MOVE);
+    const { choices, updateRunRepos } = setup();
+    await choices.takeUp(ID, { repo: "acme/pricing", note: "" });
+    expect(updateRunRepos).toHaveBeenCalledWith(RUN, ["acme/pricing"]);
+    expect(findQuestion(ID)?.answer).toBe("Make the change in pricing. shop-api was already checked and is no longer part of this run.");
+    expect(agreedRepos("SHOP-7")).toEqual(["acme/pricing"]);
+  });
+
+  it("remembers the repo you picked, not the one the agent named", async () => {
+    seed("approval", { ...MOVE, move: { repos: ["acme/unknown"], small: false, yours: false } });
+    const { choices } = setup();
+    await choices.takeUp(ID, { repo: "acme/pricing", note: "" });
+    expect(agreedRepos("SHOP-7")).toEqual(["acme/pricing"]);
+  });
+
   it("does not mark a plain question as approved", async () => {
     seed("clarify");
     await setup().choices.takeUp(ID, { repo: "pricing", note: "" });
@@ -211,12 +234,12 @@ describe("the dashboard routes", () => {
   });
 
   async function start(token: string | null, wired = true) {
-    const { choices, manual, resumeQuestion, tracker } = setup();
+    const { choices, manual, resumeQuestion, tracker, updateRunRepos } = setup();
     server = createDashboard({
       host: "127.0.0.1", port: 0, token, rulesPath: resolve("test/fixtures/worker.rules.yml"), configPath: resolve("test/fixtures/worker.config.yml"), manual, questionChoices: wired ? choices : undefined,
     });
     await new Promise<void>((done) => server!.listen(0, "127.0.0.1", () => done()));
-    return { port: (server.address() as AddressInfo).port, resumeQuestion, tracker };
+    return { port: (server.address() as AddressInfo).port, resumeQuestion, tracker, updateRunRepos };
   }
 
   function call(port: number, method: string, path: string, body?: object, token = TOKEN): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -249,6 +272,39 @@ describe("the dashboard routes", () => {
     const done = await call(port, "POST", `/api/questions/${ID}/takeup`, { repo: "acme/pricing", note: "" });
     expect(done).toMatchObject({ status: 200, json: { repo: "pricing", resumed: { started: true } } });
     expect(resumeQuestion).toHaveBeenCalledWith(RUN, expect.stringContaining("Do the pricing part too."));
+  });
+
+  const answerPath = `/api/questions/${ID}/answer`;
+
+  it("moves and resumes the run when you approve", async () => {
+    seed("approval", MOVE);
+    const { port, resumeQuestion, updateRunRepos } = await start(TOKEN);
+    const done = await call(port, "POST", answerPath, { decision: "approve", answer: "Keep it small." });
+    expect(done).toMatchObject({ status: 200, json: { repo: "pricing", resumed: { started: true } } });
+    expect(updateRunRepos).toHaveBeenCalledWith(RUN, ["acme/pricing"]);
+    expect(resumeQuestion).toHaveBeenCalledWith(RUN, expect.stringContaining("Keep it small."));
+  });
+
+  it("keeps the question open when you approve a repo Foreman cannot use", async () => {
+    seed("approval", { ...MOVE, repo: "acme/old-billing", move: { repos: ["acme/old-billing"], small: false, yours: false } });
+    const { port, resumeQuestion } = await start(TOKEN);
+    expect((await call(port, "POST", answerPath, { decision: "approve" })).status).toBe(409);
+    expect(findQuestion(ID)?.status).toBe("open");
+    expect(resumeQuestion).not.toHaveBeenCalled();
+  });
+
+  it("stays in this repo on a plain reply and stops on a reject", async () => {
+    seed("approval", MOVE);
+    const { port, resumeQuestion, updateRunRepos } = await start(TOKEN);
+    expect((await call(port, "POST", answerPath, { answer: "Look again here." })).status).toBe(200);
+    expect(resumeQuestion).toHaveBeenCalledTimes(1);
+    expect(updateRunRepos).not.toHaveBeenCalled();
+    expect(agreedRepos("SHOP-7")).toEqual([]);
+
+    saveQuestion({ id: "abcd5678", run: RUN, ticket: "SHOP-7", ticketId: "t1", kind: "approval", text: "Move?", options: [], service: MOVE, askedAt: new Date().toISOString() });
+    expect((await call(port, "POST", "/api/questions/abcd5678/answer", { decision: "reject" })).status).toBe(200);
+    expect(resumeQuestion).toHaveBeenCalledTimes(1);
+    expect(updateRunRepos).not.toHaveBeenCalled();
   });
 
   it("refuses bad input, a wrong token, an unknown question and a locked dashboard", async () => {

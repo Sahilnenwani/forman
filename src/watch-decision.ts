@@ -53,7 +53,12 @@ export interface WatchState {
   failingOnBase?: string[];
   hasConflict?: boolean;
   conflictRounds?: number;
+  checkRounds?: number;
+  readyCheck?: ReadyCheck;
+  waitsForPerson?: boolean;
 }
+
+export type ReadyCheck = "done" | "due" | "used-up";
 
 export interface WatchLimits {
   fixRounds: number;
@@ -62,19 +67,22 @@ export interface WatchLimits {
   reviewWaitHours: number;
 }
 
-export type WatchAction = { kind: "wait" } | { kind: "fix"; round: number; reasons: string[] } | { kind: "notify"; notice: NoticeKind };
+export type WatchAction = { kind: "wait" } | { kind: "fix"; round: number; reasons: string[]; fullReview?: boolean } | { kind: "notify"; notice: NoticeKind };
 
 export function notifiedKey(kind: string, sha: string): string {
   return `${kind}:${sha}`;
 }
 
 const EXPLICIT_NON_BLOCKING = /\bnon[- ]blocking\b|🧹\s*nitpick|^\s*(?:[-*•]\s*)?(?:\*\*|__)?nit(?:pick)?\b(?:\*\*|__)?\s*[:)—-]|\[(?:non[- ]blocking|nit(?:pick)?)\]/im;
-const BOT_NON_BLOCKING = /^\s*(?:[-*•]\s*)?(?:\*\*|__)?(?:suggestion|optional|minor|fyi)\b(?:\*\*|__)?\s*[:)—-]|\[(?:suggestion|optional|minor)\]/im;
+const BOT_NON_BLOCKING = /^\s*(?:[-*•]\s*)?(?:\*\*|__)?(?:suggestion|optional|minor|fyi)\b(?:\s*\(\s*(?:(?:not|non)[- ]blocking|optional|minor|nit(?:pick)?|nice to have)\s*\))?(?:\*\*|__)?\s*[:)—-]|\[(?:suggestion|optional|minor)\]/im;
 const KNOWN_REVIEW_BOT = /(?:^github-actions(?:\[bot\])?$|^coderabbitai(?:\[bot\])?$|^claude(?:\[bot\])?$|\[bot\]$)/i;
 
+export function isBotThread(t: Thread): boolean {
+  return t.firstIsBot === true || KNOWN_REVIEW_BOT.test(t.author);
+}
+
 export function isNonBlockingBotThread(t: Thread): boolean {
-  const fromBot = t.firstIsBot === true || KNOWN_REVIEW_BOT.test(t.author);
-  if (fromBot) {
+  if (isBotThread(t)) {
     if (!t.lastIsBot) return false;
     return EXPLICIT_NON_BLOCKING.test(t.body) || BOT_NON_BLOCKING.test(t.body);
   }
@@ -127,6 +135,11 @@ export function watermark(snap: PrSnapshot): string | null {
   return new Date(Math.max(...times.map((t) => Date.parse(t)))).toISOString();
 }
 
+export function personReplied(work: NewWork, since: string): boolean {
+  if (work.comments.some((c) => !KNOWN_REVIEW_BOT.test(c.author) && after(c.at, since))) return true;
+  return work.threads.some((t) => !t.lastIsBot && !KNOWN_REVIEW_BOT.test(t.lastAuthor) && after(t.lastAt, since));
+}
+
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
@@ -163,10 +176,24 @@ function settling(state: WatchState, limits: WatchLimits): boolean {
   return (!state.reviewedHead || state.ciPending) && state.headAgeHours < limits.reviewWaitHours;
 }
 
-function idle(state: WatchState): WatchAction {
+function calledReady(state: WatchState): boolean {
+  return state.notified.has(notifiedKey("ready", state.headSha));
+}
+
+export function awaitsFullReview(state: WatchState): boolean {
+  return state.readyCheck === "due" && !calledReady(state);
+}
+
+function clean(state: WatchState, limits: WatchLimits): WatchAction {
+  if (!awaitsFullReview(state)) return notifyOnce(state, "ready");
+  if (state.spentUsd >= limits.costCapUsd) return notifyOnce(state, "cost-cap-reached");
+  return { kind: "fix", round: state.rounds + 1, reasons: ["last full review before it is called ready"], fullReview: true };
+}
+
+function idle(state: WatchState, limits: WatchLimits): WatchAction {
   if (!state.reviewedHead) return notifyOnce(state, "no-review");
   if (state.ciPending) return { kind: "wait" };
-  if (state.open === 0) return notifyOnce(state, "ready");
+  if (state.open === 0) return clean(state, limits);
   return notifyOnce(state, "left-open");
 }
 
@@ -180,13 +207,13 @@ export interface RoundCap {
 export function roundCap(state: WatchState, limits: Pick<WatchLimits, "fixRounds" | "conflictRounds">): RoundCap {
   const conflicts = state.conflictRounds ?? 0;
   if (state.hasConflict) return { reached: conflicts >= limits.conflictRounds, used: conflicts, max: limits.conflictRounds, setting: "conflictRounds" };
-  const fixes = state.rounds - conflicts;
+  const fixes = state.rounds - conflicts - (state.checkRounds ?? 0);
   return { reached: fixes >= limits.fixRounds, used: fixes, max: limits.fixRounds, setting: "fixRounds" };
 }
 
 export function decideWatch(state: WatchState, limits: WatchLimits): WatchAction {
-  if (settling(state, limits)) return { kind: "wait" };
-  if (state.reasons.length === 0) return idle(state);
+  if (state.waitsForPerson || settling(state, limits)) return { kind: "wait" };
+  if (state.reasons.length === 0) return idle(state, limits);
   if (roundCap(state, limits).reached) return notifyOnce(state, "fix-cap-reached");
   if (state.spentUsd >= limits.costCapUsd) return notifyOnce(state, "cost-cap-reached");
   return { kind: "fix", round: state.rounds + 1, reasons: state.reasons };

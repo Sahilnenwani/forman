@@ -103,18 +103,28 @@ function callRows(run: string, since = ""): CallRow[] {
   return rows.map((r) => ({ id: r.id, tool: r.tool, input: r.input, output: r.output, isError: r.is_error === 1, done: r.done_at !== null }));
 }
 
-function stopRun(settings: Settings, run: RunScope, finding: Finding): void {
+const WRONG_PATH_SIGNALS = new Set(["repeat", "failing", "cycle", "no-edits"]);
+
+function onWrongPath(signal: Signal): boolean {
+  return WRONG_PATH_SIGNALS.has(signal.signal) || (signal.signal === "judge" && signal.key === "off_track");
+}
+
+function perAttempt(run: RunScope, signal: Signal): Signal {
+  return run.liftedStops ? { ...signal, key: `${signal.key} after stop ${run.liftedStops}` } : signal;
+}
+
+function stopRun(settings: Settings, run: RunScope, finding: Finding, startOver: boolean): void {
   if (settings.mode !== "stop") return;
-  if (!stopWithNote(run.id, `the supervisor stopped this run: ${finding.reason}`)) return;
+  if (!stopWithNote(run.id, `the supervisor stopped this run: ${finding.reason}`, startOver)) return;
   markTaken(finding.id, "stopped");
   log("supervisor.stopped", { run: run.id, ticket: run.ticket, finding: finding.id, reason: finding.reason });
 }
 
 function record(settings: Settings, run: RunScope, signal: Signal): Finding | null {
-  const { finding, fresh, escalated } = upsertFinding(run.id, run.ticket, signal);
+  const { finding, fresh, escalated } = upsertFinding(run.id, run.ticket, perAttempt(run, signal));
   if (!fresh && !escalated) return null;
   log("supervisor.finding", { run: run.id, ticket: run.ticket, signal: signal.signal, severity: finding.severity, reason: finding.reason });
-  if (finding.severity === "stop") stopRun(settings, run, finding);
+  if (finding.severity === "stop") stopRun(settings, run, finding, onWrongPath(signal));
   return finding;
 }
 

@@ -45,6 +45,7 @@ export interface PrFacts {
   bots: Set<string>;
   pull: PullState;
   details?: FactDetails;
+  fullReviewDue?: boolean;
   cappedReason?: string | null;
   pendingReviewers?: Set<string>;
 }
@@ -115,6 +116,7 @@ function checkItems(f: PrFacts): LeftItem[] {
   if (f.cappedReason) out.push({ who: "you", text: f.cappedReason });
   if (f.threads > 0) out.push(withDetails({ who: owner, text: `${plural(f.threads, "review thread")} still open` }, f.details?.threads));
   if (f.failed.length > 0) out.push(withDetails({ who: owner, text: `CI failing: ${f.failed.join(", ")}` }, f.details?.failed));
+  if (f.fullReviewDue && !f.cappedReason) out.push({ who: "agent", text: "Foreman reads the whole change once more before it is ready" });
   if (f.ciPending) out.push({ who: "wait", text: "CI is still running" });
   if (!f.reviewedHead) out.push({ who: "wait", text: `Waiting for ${f.reviewers.join(", ") || "the review bot"} to review the latest commit` });
   return out;

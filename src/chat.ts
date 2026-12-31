@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { addChatMessage, listChatMessages, type ChatMessage, type ChatMode } from "./chat-store.js";
+import { addChatMessage, listChatMessages, pendingChatMessages, setChatPending, type ChatMessage, type ChatMode } from "./chat-store.js";
 import type { WorkerConfig } from "./config.js";
 import type { Context } from "./context.js";
 import { readControl } from "./control.js";
@@ -13,18 +13,19 @@ import type { Mark, Workspace } from "./git.js";
 import type { Pull } from "./github/client.js";
 import { addJournal, journalForTicket } from "./journal.js";
 import { clip, errorMessage, log } from "./log.js";
-import { marker } from "./markers.js";
+import { marker, pullMarker } from "./markers.js";
 import { formatModelPhasesBlock, recordModelPhase } from "./model-phases.js";
 import { branchName, prTitle, prType } from "./naming.js";
 import { fallbackFor, planToolsFor, resolvePhaseEffort, slotEffort } from "./orchestrator.js";
 import { prStatuses, prUrls } from "./pr-status.js";
 import { SAFETY } from "./prompts.js";
-import { answerQuestion, questionsForRun } from "./questions.js";
+import { agreedRepos, answerQuestion, questionsForRun } from "./questions.js";
 import { runInstructions } from "./repo-instructions.js";
+import { othersRepos, resolveTargetRepoNames, switchReply, switchTargets } from "./repo-switch.js";
 import { planResultSchema, readResult } from "./result.js";
-import { contextForTicket, engineRun, freeBranch, guardFixDiff, isPushBranchRejected, resolveTargetRepoNames, runVerify } from "./runner.js";
+import { contextForTicket, engineRun, freeBranch, guardFixDiff, isPushBranchRejected, runVerify } from "./runner.js";
 import { currentRun } from "./run-context.js";
-import { checkpoint, isTicketActive, loadRuns, promoteRunToReview, StopError, updateRunRepo, withRun, type RunRecord } from "./runs.js";
+import { CANCELLED_BEFORE_START, cancelWaiting, checkpoint, isTicketActive, liveRuns, loadRuns, promoteRunToReview, StopError, updateRunRepo, waitingRuns, withRun, type RunOutcome, type RunRecord } from "./runs.js";
 import { findPreviewUrl, resolveStagingBaseUrl, runStagingVerification } from "./staging.js";
 import { stagingChecksForTicket, type StagingCheckRecord } from "./staging-store.js";
 import { getTicketInfo, saveTicketInfo } from "./ticket-info.js";
@@ -34,10 +35,19 @@ import { repoFolderName } from "./worktree.js";
 
 type RepoConfig = WorkerConfig["repos"][number];
 
+export interface ChatWaiting {
+  since: string;
+  ahead: number;
+  running: string[];
+}
+
 export interface ChatState {
   ticket: string;
   busy: boolean;
   activeMode: ChatMode | null;
+  waiting: ChatWaiting | null;
+  runId: string | null;
+  since: string | null;
   messages: ChatMessage[];
   stagingChecks: StagingCheckRecord[];
 }
@@ -51,6 +61,42 @@ export interface ChatSendInput {
 export interface ChatControl {
   state(ticket: string): ChatState;
   send(ticket: string, input: ChatSendInput): Promise<{ accepted: boolean; message: ChatMessage; state: ChatState }>;
+  cancel(ticket: string): ChatState;
+  resumePending(): void;
+}
+
+interface ActiveChat {
+  mode: ChatMode;
+  messageId: number;
+  runId: string | null;
+  since: string;
+}
+
+interface ChatRequest {
+  ticket: string;
+  mode: ChatMode;
+  text: string;
+  messageId: number;
+  parentRun: RunRecord | null;
+  history: ChatMessage[];
+}
+
+const MODE_NAME: Record<ChatMode, string> = { ask: "Answer", rework: "Rework", staging: "Staging check" };
+const DEFAULT_STAGING_TEXT = "Run staging verification for this ticket";
+const CUT_OFF = "Foreman restarted while this was in progress, so it was cut off. Check the PR for anything already pushed, then send it again.";
+const HALTED_AT_START = "Foreman restarted and is halted, so this did not start. Resume Foreman, then send it again.";
+
+function waitingChat(ticket: string): ChatWaiting | null {
+  const line = waitingRuns();
+  const at = line.findIndex((w) => w.canCancel && w.ticket.toUpperCase() === ticket);
+  const mine = line[at];
+  if (!mine) return null;
+  return { since: mine.since, ahead: at, running: [...new Set(liveRuns().map((r) => r.ticket))] };
+}
+
+function stoppedText(mode: ChatMode, detail: string): string {
+  if (detail === CANCELLED_BEFORE_START) return `${MODE_NAME[mode]} cancelled before it started. Nothing was changed.`;
+  return `${MODE_NAME[mode]} stopped: ${detail}.`;
 }
 
 export class ChatRefused extends Error {}
@@ -72,6 +118,25 @@ const reworkResultSchema = z.object({
   changes: z.array(z.string()).default([]),
   tests: z.array(z.string()).default([]),
 });
+
+interface ChatSwitch {
+  ticket: string;
+  parentRun: RunRecord | null;
+  from: RepoConfig;
+  asked: string[];
+  reason: string;
+  switched: boolean;
+}
+
+function replyInsteadOfSwitch(ctx: Context, s: ChatSwitch): string | null {
+  const targets = switchTargets(ctx.config, s.asked);
+  const elsewhere = targets.unknown.length > 0 || targets.repos.some((r) => r.name !== s.from.name);
+  if (!elsewhere) return null;
+  const known = s.parentRun ? reposForRun(ctx, s.parentRun).map((r) => r.github) : [];
+  const others = othersRepos(ctx.config, targets, [...agreedRepos(s.ticket), ...known, s.from.github]);
+  if (!s.switched && others.length === 0) return null;
+  return switchReply(targets, s.from, others, s.reason);
+}
 
 export function pickRepoFromMessage(repos: RepoConfig[], text: string): RepoConfig | null {
   const lower = text.toLowerCase();
@@ -313,7 +378,7 @@ function chatAvailableReposBlock(repos: RepoConfig[], current: RepoConfig): stri
   const others = repos.filter((r) => r.name.toLowerCase() !== current.name.toLowerCase());
   if (others.length === 0) return "";
   const lines = others.map((r) => `- ${r.name} (${r.github})${r.about ? `: ${r.about}` : ""}`);
-  return `\n\n<available_repos>\nCurrently checked out: ${current.name} (${current.github}).\nOther configured repositories Foreman can automatically switch to:\n${lines.join("\n")}\nIf this change actually belongs in one of those other repositories instead of ${current.name}, set "status": "switch_repo" and "targetRepos": ["<repo_name>"] so Foreman automatically switches and works there.\n</available_repos>`;
+  return `\n\n<available_repos>\nCurrently checked out: ${current.name} (${current.github}).\nOther configured repositories:\n${lines.join("\n")}\nIf this change actually belongs in one of those other repositories instead of ${current.name}, set "status": "switch_repo" and "targetRepos": ["<repo_name>"]. Foreman then switches there, or asks the user first.\n</available_repos>`;
 }
 
 function reworkPlanPrompt(
@@ -438,7 +503,7 @@ export function reworkPrBody(
   const tests = result.tests.length > 0 ? result.tests.map((t, i) => `${i + 1}. ${t}`).join("\n") : "1. Verified checks pass";
   const link = ticket.url ? `[${ticket.identifier}](${ticket.url})` : ticket.identifier;
   const followUp = mergedPrUrl ? `\nFollow-up to: ${mergedPrUrl}` : "";
-  return `## What\n\n${what}\n\n## Tests\n\n${tests}\n\nLinear: ${link}${followUp}\n\n${marker({ ticket: ticket.identifier })}`;
+  return `## What\n\n${what}\n\n## Tests\n\n${tests}\n\nLinear: ${link}${followUp}\n\n${pullMarker(ticket.identifier)}`;
 }
 
 function formatPlanSummary(plan: z.infer<typeof planResultSchema>): string {
@@ -454,16 +519,51 @@ function formatPlanSummary(plan: z.infer<typeof planResultSchema>): string {
 }
 
 export function createChatControl(currentContext: () => Context): ChatControl {
-  const active = new Map<string, ChatMode>();
+  const active = new Map<string, ActiveChat>();
 
   function state(rawTicket: string): ChatState {
     const ticket = rawTicket.trim().toUpperCase();
+    const current = active.get(ticket);
     return {
       ticket,
-      busy: active.has(ticket),
-      activeMode: active.get(ticket) ?? null,
+      busy: current !== undefined,
+      activeMode: current?.mode ?? null,
+      waiting: current ? waitingChat(ticket) : null,
+      runId: current?.runId ?? null,
+      since: current?.since ?? null,
       messages: listChatMessages(ticket),
       stagingChecks: stagingChecksForTicket(ticket),
+    };
+  }
+
+  function markWorking(ticket: string): void {
+    const current = active.get(ticket);
+    if (!current) return;
+    current.runId = currentRun()?.id ?? null;
+    current.since = new Date().toISOString();
+    setChatPending(current.messageId, "working");
+  }
+
+  function noteIfStopped(ticket: string, mode: ChatMode, parentRun: RunRecord | null, outcome: RunOutcome): void {
+    if (outcome.status !== "stopped") return;
+    addChatMessage({ ticket, run: parentRun?.id ?? null, role: "assistant", mode, text: stoppedText(mode, outcome.detail), meta: { error: outcome.detail } });
+    log("chat.stopped", { ticket, mode, detail: outcome.detail });
+  }
+
+  function reportFailure({ ticket, mode, parentRun }: Pick<ChatRequest, "ticket" | "mode" | "parentRun">, err: unknown): void {
+    const msg = errorMessage(err);
+    addChatMessage({ ticket, run: parentRun?.id ?? null, role: "assistant", mode, text: `${MODE_NAME[mode]} failed: ${msg}`, meta: { error: msg } });
+    log("chat.error", { ticket, mode, error: msg });
+  }
+
+  function tellingCrashes(request: Pick<ChatRequest, "ticket" | "mode" | "parentRun">, work: () => Promise<RunOutcome>): () => Promise<RunOutcome> {
+    return async () => {
+      try {
+        return await work();
+      } catch (err) {
+        if (!(err instanceof StopError)) reportFailure(request, err);
+        throw err;
+      }
     };
   }
 
@@ -641,6 +741,12 @@ export function createChatControl(currentContext: () => Context): ChatControl {
     return { repo: nextRepo, pull: matchedPull, prUrl: matchedPull?.url ?? null, isMerged: false };
   }
 
+  function askAboutRepo(ticketId: string, parentRun: RunRecord | null, text: string, meta: ChatMessage["meta"], costUsd: number): RunOutcome {
+    addChatMessage({ ticket: ticketId, run: parentRun?.id ?? null, role: "assistant", mode: "rework", text, meta, costUsd });
+    log("chat.reply", { ticket: ticketId, mode: "rework", otherRepo: true });
+    return { status: "done", detail: clip(text, 420) };
+  }
+
   async function runRework(ctx: Context, ticketId: string, instruction: string, parentRun: RunRecord | null, history: ChatMessage[]): Promise<void> {
     const tctx = contextForTicket(ctx, ticketId);
     const initialTarget = await resolveTarget(tctx, ticketId, parentRun, false, instruction);
@@ -659,10 +765,11 @@ export function createChatControl(currentContext: () => Context): ChatControl {
 
     const ticket = await loadTicketObj(tctx, ticketId);
 
-    await withRun(
+    const outcome = await withRun(
       tctx,
       { kind: "chat", ticket: ticketId, repo: initialTarget.repo.github, pr: initialTarget.pull?.url ?? null, reason: clip(instruction, 120), parent: parentRun?.id ?? null },
-      async () => {
+      tellingCrashes({ ticket: ticketId, mode: "rework", parentRun }, async () => {
+        markWorking(ticketId);
         let target = initialTarget;
         let currentInstruction = instruction;
         let totalCost = 0;
@@ -704,8 +811,10 @@ export function createChatControl(currentContext: () => Context): ChatControl {
                 totalCost += planRun.costUsd;
                 const parsedPlan = readResult(planPath, planResultSchema);
                 await tctx.git.resetHard(ws, start).catch(() => undefined);
-                if (parsedPlan.status === "switch_repo" && !switched) {
+                if (parsedPlan.status === "switch_repo") {
                   const reason = parsedPlan.understanding || parsedPlan.historyFindings || "fix belongs in another repo";
+                  const msg = replyInsteadOfSwitch(tctx, { ticket: ticketId, parentRun, from: repo, asked: parsedPlan.targetRepos, reason, switched });
+                  if (msg) return askAboutRepo(ticketId, parentRun, msg, { model: planModel, pr: prUrl }, totalCost);
                   const next = await buildSwitchedTarget(tctx, ticketId, repo, parsedPlan.targetRepos, reason);
                   if (next) switchTo = { target: next, reason };
                 }
@@ -751,8 +860,10 @@ export function createChatControl(currentContext: () => Context): ChatControl {
             );
             totalCost += execRun.costUsd;
             const result = readResult(resultPath, reworkResultSchema);
-            if (result.status === "switch_repo" && !switched) {
+            if (result.status === "switch_repo") {
               const reason = result.reply || "fix belongs in another repo";
+              const msg = replyInsteadOfSwitch(tctx, { ticket: ticketId, parentRun, from: repo, asked: result.targetRepos, reason, switched });
+              if (msg) return askAboutRepo(ticketId, parentRun, msg, { model: execModel, effort: execEffort, pr: prUrl }, totalCost);
               const next = await buildSwitchedTarget(tctx, ticketId, repo, result.targetRepos, reason);
               if (next) {
                 switched = true;
@@ -855,7 +966,9 @@ export function createChatControl(currentContext: () => Context): ChatControl {
             const defaultReply = isNewPr
               ? `Pushed fresh branch \`${pushedBranch}\` (${shortSha}) in \`${repo.name}\` and opened PR #${prNumber}: ${prUrl}`
               : `Pushed rework commit ${shortSha} to PR #${prNumber}.`;
-            const replyText = `${result.reply || defaultReply}${isNewPr && result.reply ? `\n\nOpened PR #${prNumber} in \`${repo.name}\` on \`${pushedBranch}\`: ${prUrl}` : ""}${changesList}${checksList}`;
+            const openedNote = isNewPr && result.reply ? `\n\nOpened PR #${prNumber} in \`${repo.name}\` on \`${pushedBranch}\`: ${prUrl}` : "";
+            const followUpNote = mergedPrUrl ? `\n\nThe earlier PR is already merged (${mergedPrUrl}), so this went into a new one.` : "";
+            const replyText = `${result.reply || defaultReply}${openedNote}${followUpNote}${changesList}${checksList}`;
 
             addJournal({ ticket: ticketId, kind: "decision", text: `Reworked in ${repo.name} (${shortSha}): ${clip(instruction, 200)}`, why: result.changes.join("; "), by: "chat", source: "dashboard" });
             addChatMessage({
@@ -879,8 +992,10 @@ export function createChatControl(currentContext: () => Context): ChatControl {
             await tctx.git.cleanup(ws);
           }
         }
-      },
+      }),
+      { canCancel: true },
     );
+    noteIfStopped(ticketId, "rework", parentRun, outcome);
   }
 
   async function runStagingFromChat(ctx: Context, ticketId: string, focus: string, parentRun: RunRecord | null): Promise<void> {
@@ -902,10 +1017,11 @@ export function createChatControl(currentContext: () => Context): ChatControl {
     const repo = target.repo;
     const ticket = await loadTicketObj(tctx, ticketId);
 
-    await withRun(
+    const outcome = await withRun(
       tctx,
       { kind: "staging", ticket: ticketId, repo: repo.github, pr: target.prUrl, reason: clip(focus || "Staging verification", 120), parent: parentRun?.id ?? null },
-      async () => {
+      tellingCrashes({ ticket: ticketId, mode: "staging", parentRun }, async () => {
+        markWorking(ticketId);
         const ws = await tctx.git.createWorkspace(repo.github);
         try {
           let targetUrl: string | null = null;
@@ -954,6 +1070,7 @@ export function createChatControl(currentContext: () => Context): ChatControl {
           log("chat.reply", { ticket: ticketId, mode: "staging", status: check.status, stagingCheckId: check.id });
           return { status: check.status === "failed" ? "failed" : "done", detail: `staging ${check.status}: ${check.summary}` };
         } catch (err) {
+          if (err instanceof StopError) throw err;
           const msg = errorMessage(err);
           addChatMessage({ ticket: ticketId, run: parentRun?.id ?? null, role: "assistant", mode: "staging", text: `Staging check failed: ${msg}`, meta: { error: msg } });
           log("chat.error", { ticket: ticketId, mode: "staging", error: msg });
@@ -962,8 +1079,66 @@ export function createChatControl(currentContext: () => Context): ChatControl {
           await tctx.git.removeWorktree(ws.repoDir).catch(() => undefined);
           await tctx.git.cleanup(ws).catch(() => undefined);
         }
-      },
+      }),
+      { canCancel: true },
     );
+    noteIfStopped(ticketId, "staging", parentRun, outcome);
+  }
+
+  async function handle(request: ChatRequest): Promise<void> {
+    const { ticket, mode, text, parentRun, history } = request;
+    const ctx = { ...currentContext(), runId: randomUUID().slice(0, 8) };
+    if (mode === "ask") {
+      markWorking(ticket);
+      return runAsk(ctx, ticket, text, parentRun, history);
+    }
+    if (mode === "rework") return runRework(ctx, ticket, text, parentRun, history);
+    return runStagingFromChat(ctx, ticket, text === DEFAULT_STAGING_TEXT ? "" : text, parentRun);
+  }
+
+  async function launch(request: ChatRequest): Promise<void> {
+    active.set(request.ticket, { mode: request.mode, messageId: request.messageId, runId: null, since: new Date().toISOString() });
+    try {
+      await handle(request);
+    } catch (err) {
+      reportFailure(request, err);
+    } finally {
+      active.delete(request.ticket);
+      setChatPending(request.messageId, null);
+    }
+  }
+
+  function cancel(rawTicket: string): ChatState {
+    const ticket = rawTicket.trim().toUpperCase();
+    if (!active.has(ticket) || !cancelWaiting(ticket)) throw new ChatRefused(`nothing is waiting for ${ticket}. If it already started, use Stop`);
+    return state(ticket);
+  }
+
+  function closePending(message: ChatMessage, text: string): void {
+    setChatPending(message.id, null);
+    addChatMessage({ ticket: message.ticket, run: message.run, role: "assistant", mode: message.mode, text, meta: { error: "restarted" } });
+    log("chat.cut_off", { ticket: message.ticket, mode: message.mode, message: message.id });
+  }
+
+  function resumeMessage(message: ChatMessage): void {
+    const all = listChatMessages(message.ticket);
+    const answered = all.some((m) => m.id > message.id && m.role === "assistant" && m.mode === message.mode);
+    if (answered) return setChatPending(message.id, null);
+    if (message.mode === "ask" || message.meta.pending === "working") return closePending(message, CUT_OFF);
+    if (readControl().halted) return closePending(message, HALTED_AT_START);
+    log("chat.resumed", { ticket: message.ticket, mode: message.mode, message: message.id });
+    void launch({
+      ticket: message.ticket,
+      mode: message.mode,
+      text: message.text,
+      messageId: message.id,
+      parentRun: latestTicketRun(message.ticket, message.run),
+      history: all.filter((m) => m.id < message.id),
+    });
+  }
+
+  function resumePending(): void {
+    pendingChatMessages().forEach(resumeMessage);
   }
 
   async function send(rawTicket: string, input: ChatSendInput): Promise<{ accepted: boolean; message: ChatMessage; state: ChatState }> {
@@ -971,39 +1146,29 @@ export function createChatControl(currentContext: () => Context): ChatControl {
     const text = input.message.trim();
     if (!text && input.mode !== "staging") throw new ChatRefused("enter a message");
     if (text.length > 4000) throw new ChatRefused("message is too long (max 4000 chars)");
-    if (active.has(ticket)) throw new ChatRefused(`a ${active.get(ticket)} request is already running for ${ticket}`);
+    if (active.has(ticket)) throw new ChatRefused(`a ${active.get(ticket)?.mode} request is already running for ${ticket}`);
     if (input.mode !== "ask") {
       if (readControl().halted) throw new ChatRefused("Foreman is halted. Resume before running rework or staging checks");
       if (isTicketActive(ticket)) throw new ChatRefused(`${ticket} already has an active run in progress`);
     }
 
-    const ctx = { ...currentContext(), runId: randomUUID().slice(0, 8) };
     const parentRun = latestTicketRun(ticket, input.runId);
-    const priorHistory = listChatMessages(ticket);
-    const displayMsg = text || "Run staging verification for this ticket";
+    const history = listChatMessages(ticket);
+    const displayMsg = text || DEFAULT_STAGING_TEXT;
     const savedUserMsg = addChatMessage({
       ticket,
       run: parentRun?.id ?? null,
       role: "user",
       mode: input.mode,
       text: displayMsg,
+      meta: { pending: "queued" },
     });
 
-    active.set(ticket, input.mode);
     log("chat.started", { ticket, mode: input.mode, run: parentRun?.id ?? null });
-
-    void (async () => {
-      try {
-        if (input.mode === "ask") await runAsk(ctx, ticket, displayMsg, parentRun, priorHistory);
-        else if (input.mode === "rework") await runRework(ctx, ticket, displayMsg, parentRun, priorHistory);
-        else await runStagingFromChat(ctx, ticket, text, parentRun);
-      } finally {
-        active.delete(ticket);
-      }
-    })();
+    void launch({ ticket, mode: input.mode, text: displayMsg, messageId: savedUserMsg.id, parentRun, history });
 
     return { accepted: true, message: savedUserMsg, state: state(ticket) };
   }
 
-  return { state, send };
+  return { state, send, cancel, resumePending };
 }

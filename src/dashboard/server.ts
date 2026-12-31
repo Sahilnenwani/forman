@@ -57,11 +57,12 @@ import {
   scheduleSettingsSchema,
 } from "../rules-file.js";
 import { StartRefused, type ManualStart } from "../manual.js";
+import { TICKET_ID } from "../start-check.js";
 import { statePath } from "../state.js";
 import { fileMark, LiveJson, type LiveSource } from "./live-json.js";
 import { listQueue, removeQueued } from "../queue-store.js";
 import { deleteMcpServer, listMcpServers, mcpServerInputSchema, saveMcpServer, toggleMcpServer } from "../mcp-store.js";
-import { activeRuns, closeDeadRun, findRun, isDeadRun, loadRuns, searchRuns, setRunStatus, type ManualRunStatus, type RunRecord } from "../runs.js";
+import { activeRuns, closeDeadRun, findRun, isDeadRun, loadRuns, searchRuns, setRunStatus, waitingRuns, type ManualRunStatus, type RunRecord } from "../runs.js";
 import { deleteSkill, fetchSkillFromUrl, listSkills, MAX_SKILL_BYTES, saveSkill, skillInputSchema, toggleSkill } from "../skills-store.js";
 import { getTicketInfo, ticketInfoMap, type TicketInfo } from "../ticket-info.js";
 import { ME_FILE, withOwners } from "../ticket-owners.js";
@@ -76,7 +77,7 @@ import { deleteSecret, importEnvSecrets, listSecretStatus, setSecret, VaultError
 import { groupFor, groupIds, groupRuns, type GroupedRun } from "../run-groups.js";
 import { findFinding, findingsForRun, healthForRuns, labelFinding, type Label } from "../supervisor/findings.js";
 import { findLesson, lessonsForRun, lessonsWithStatus, setLessonStatus, type Lesson, type LessonStatus } from "../supervisor/lessons.js";
-import { ChatRefused, type ChatControl } from "../chat.js";
+import { ChatRefused, type ChatControl, type ChatState } from "../chat.js";
 import { listChatMessages, type ChatMode } from "../chat-store.js";
 import { readStagingScreenshot, stagingChecksForTicket } from "../staging-store.js";
 import { reviewForRun, type RunReview } from "../supervisor/review.js";
@@ -171,6 +172,7 @@ const TICKET_RULES_RESET_ROUTE = /^\/api\/tickets\/([^/]+)\/rules\/reset$/;
 const TICKET_STATUS_ROUTE = /^\/api\/tickets\/([^/]+)\/status$/;
 const TICKET_ASSIGNEE_ROUTE = /^\/api\/tickets\/([^/]+)\/assignee$/;
 const TICKET_CHAT_ROUTE = /^\/api\/tickets\/([^/]+)\/chat$/;
+const CHAT_CANCEL_ROUTE = /^\/api\/tickets\/([^/]+)\/chat\/cancel$/;
 const COMM_APPROVE_ROUTE = /^\/api\/communications\/(\d{1,15})\/approve$/;
 const COMM_REJECT_ROUTE = /^\/api\/communications\/(\d{1,15})\/reject$/;
 const STAGING_SHOT_ROUTE = /^\/api\/staging\/screenshots\/(\d{1,12})\/([^/]+)$/;
@@ -195,7 +197,6 @@ const SUGGESTION_STATUSES = new Set<SuggestionStatus>(["open", "accepted", "dism
 const MANUAL_RUN_STATUSES = new Set<ManualRunStatus>(["done", "review", "stopped", "failed"]);
 const LESSON_STATUSES = new Set<LessonStatus>(["pending", "approved", "dismissed"]);
 const LABELS = new Set<Label>(["valid", "false_alarm"]);
-const TICKET_ID = /^[A-Za-z][A-Za-z0-9]{0,9}-\d{1,7}$/;
 const MAX_ANSWER = 2000;
 const MAX_TAKE_UP_NOTE = 1500;
 const MAX_QUERY = 200;
@@ -286,7 +287,8 @@ function sendAsset(req: IncomingMessage, res: ServerResponse, asset: { file: str
 
 function sendLive(req: IncomingMessage, res: ServerResponse, name: string, opts: DashboardOptions, live: LiveJson, build: () => LiveSource): void {
   const files = [opts.rulesPath, ...LIVE_FILES.map(statePath)];
-  const memory = `${activeRuns()}-${activeToken(opts) !== null}`;
+  const line = waitingRuns().map((w) => `${w.kind}:${w.ticket}`);
+  const memory = `${activeRuns()}-${activeToken(opts) !== null}-${line.join(",")}`;
   const reply = live.read(name, files, memory, build);
   sendUnlessSame(req, res, reply.etag, "application/json; charset=utf-8", "no-store", () => reply.body);
 }
@@ -333,6 +335,7 @@ function snapshot(opts: DashboardOptions) {
     runs: shown,
     activeRunCount: activeRuns(),
     queue: listQueue(),
+    waiting: waitingRuns(),
     ticketInfo: ticketInfoMap([...shown.map((r) => r.ticket), ...attention.flatMap((item) => item.ticket ?? [])]),
     supervisor: supervisorState(rules),
     health: healthForRuns(shown.map((r) => r.id)),
@@ -571,6 +574,8 @@ async function answer(id: string, body: Record<string, unknown>, opts: Dashboard
   const text = typeof body.answer === "string" ? body.answer.trim() : "";
   if (!text && !decision) throw new HttpError(400, "write an answer");
   if (text.length > MAX_ANSWER) throw new HttpError(413, "answer too long");
+  const move = q.service?.move;
+  if (decision === "approve" && move && opts.questionChoices) return takeUpQuestion(id, { repo: q.service?.repo || move.repos[0], note: text }, opts);
   if (!answerQuestion(id, { answer: text, decision, by: "dashboard", via: "dashboard" })) throw new HttpError(409, "question is already answered");
   log("question.answered", { question: id, ticket: q.ticket, by: "dashboard", decision });
   const saved = findQuestion(id);
@@ -638,13 +643,25 @@ function groupLessons(ids: string[]): Lesson[] {
   return list.sort((a, b) => a.id - b.id);
 }
 
+function chatState(ticket: string, opts?: DashboardOptions): ChatState {
+  if (opts?.chat) return opts.chat.state(ticket);
+  return {
+    ticket,
+    busy: false,
+    activeMode: null,
+    waiting: null,
+    runId: null,
+    since: null,
+    messages: listChatMessages(ticket),
+    stagingChecks: stagingChecksForTicket(ticket),
+  };
+}
+
 function runDetail(id: string, opts?: DashboardOptions): unknown {
   const group = findGroup(id);
   const ids = groupIds(group);
   const reviews = groupReviews(ids);
-  const chat = opts?.chat
-    ? opts.chat.state(group.ticket)
-    : { ticket: group.ticket, busy: false, activeMode: null, messages: listChatMessages(group.ticket), stagingChecks: stagingChecksForTicket(group.ticket) };
+  const chat = chatState(group.ticket, opts);
   return {
     run: group,
     journal: groupJournal(group, ids),
@@ -731,11 +748,24 @@ async function startTicket(body: Record<string, unknown>, opts: DashboardOptions
   const starter = manual(opts);
   if (typeof body.ticket !== "string" || !TICKET_ID.test(body.ticket)) throw new HttpError(400, "send a ticket id such as ENG-123");
   try {
-    return await starter.start(body.ticket.toUpperCase(), repoNames(body.repos), optionalNotes(body.notes));
+    return await starter.start(body.ticket.toUpperCase(), repoNames(body.repos), optionalNotes(body.notes), body.moveStatus === true);
   } catch (err) {
     if (err instanceof StartRefused) throw new HttpError(409, err.message);
     throw err;
   }
+}
+
+async function searchTickets(url: URL, opts: DashboardOptions): Promise<unknown> {
+  const starter = manual(opts);
+  const query = (url.searchParams.get("q") ?? "").trim();
+  if (query.length < 2 || query.length > 100) throw new HttpError(400, "type 2 to 100 characters to search");
+  if (!starter.search) throw new HttpError(409, "ticket search requires daemon --dashboard");
+  return starter.search(query);
+}
+
+function repoPicks(url: URL, opts: DashboardOptions): Promise<unknown> {
+  const ticket = url.searchParams.get("ticket");
+  return ticket === null ? manual(opts).picks() : manual(opts).picks(requireTicketId(ticket));
 }
 
 function fallbackStatuses(opts: DashboardOptions): string[] {
@@ -1241,9 +1271,14 @@ function saveScheduleFromDashboard(body: Record<string, unknown>, opts: Dashboar
   }
 }
 
-function readChatFromDashboard(ticket: string, opts: DashboardOptions): unknown {
-  if (opts.chat) return opts.chat.state(ticket);
-  return { ticket, busy: false, activeMode: null, messages: listChatMessages(ticket), stagingChecks: stagingChecksForTicket(ticket) };
+function cancelChatFromDashboard(ticket: string, opts: DashboardOptions): unknown {
+  if (!opts.chat) throw new HttpError(409, "chat requires daemon --dashboard");
+  try {
+    return { state: opts.chat.cancel(ticket) };
+  } catch (err) {
+    if (err instanceof ChatRefused) throw new HttpError(409, err.message);
+    throw err;
+  }
 }
 
 async function sendChatFromDashboard(ticket: string, body: Record<string, unknown>, opts: DashboardOptions): Promise<unknown> {
@@ -1312,6 +1347,8 @@ async function handleWrite(req: IncomingMessage, path: string, opts: DashboardOp
   if (path === "/api/tickets/start") return startTicket(body, opts);
   const ticketChat = TICKET_CHAT_ROUTE.exec(path);
   if (ticketChat?.[1]) return sendChatFromDashboard(requireTicketId(ticketChat[1]), body, opts);
+  const chatCancel = CHAT_CANCEL_ROUTE.exec(path);
+  if (chatCancel?.[1]) return cancelChatFromDashboard(requireTicketId(chatCancel[1]), opts);
   const ticketStatus = TICKET_STATUS_ROUTE.exec(path);
   if (ticketStatus?.[1]) return updateTicketStatus(requireTicketId(ticketStatus[1]), body, opts);
   const ticketAssignee = TICKET_ASSIGNEE_ROUTE.exec(path);
@@ -1403,7 +1440,7 @@ function handleRead(req: IncomingMessage, res: ServerResponse, url: URL, opts: D
   if (archRepo?.[1]) return sendJson(res, 200, architectureDetail(archRepo[1], opts));
   if (url.pathname === "/api/guidelines") return sendJson(res, 200, guidelinesRead(url, opts));
   const ticketChat = TICKET_CHAT_ROUTE.exec(url.pathname);
-  if (ticketChat?.[1]) return sendJson(res, 200, readChatFromDashboard(requireTicketId(ticketChat[1]), opts));
+  if (ticketChat?.[1]) return sendJson(res, 200, chatState(requireTicketId(ticketChat[1]), opts));
   const shot = STAGING_SHOT_ROUTE.exec(url.pathname);
   if (shot?.[1] && shot[2]) return sendStagingShot(res, Number(shot[1]), shot[2]);
   const ticketRules = TICKET_RULES_ROUTE.exec(url.pathname);
@@ -1424,6 +1461,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, opts: Dashboard
   if (req.method === "POST" && url.pathname === "/api/session") return openReadSession(req, res, opts, limit);
   if (req.method === "POST" && url.pathname === "/api/open") return sendJson(res, 200, await claimOpenCode(req, opts, limit));
   if (req.method === "GET" && url.pathname === "/api/tickets") return sendJson(res, 200, await manual(opts).list());
+  if (req.method === "GET" && url.pathname === "/api/ticket-search") return sendJson(res, 200, await searchTickets(url, opts));
   const ticketStatus = req.method === "GET" ? TICKET_STATUS_ROUTE.exec(url.pathname) : null;
   if (ticketStatus?.[1]) return sendJson(res, 200, await readTicketStatus(requireTicketId(ticketStatus[1]), opts));
   if (req.method === "GET" && url.pathname === "/api/repos") {
@@ -1432,7 +1470,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, opts: Dashboard
     return sendJson(res, 200, list);
   }
   if (req.method === "GET" && url.pathname === QUESTION_PEOPLE_PATH) return sendJson(res, 200, { people: await questionChoices(opts).people() });
-  if (req.method === "GET" && url.pathname === "/api/repo-picks") return sendJson(res, 200, await manual(opts).picks());
+  if (req.method === "GET" && url.pathname === "/api/repo-picks") return sendJson(res, 200, await repoPicks(url, opts));
   if (req.method === "GET" && url.pathname === MY_TICKETS_PATH) {
     return sendJson(res, 200, await refusable(() => myTickets(opts).list(url.searchParams.get("fresh") === "1")));
   }

@@ -22,6 +22,25 @@ export function marker(fields: Record<string, string | number>): string {
   return `<!-- foreman ${pairs.join(" ")} -->`;
 }
 
+export function pullMarker(ticket: string): string {
+  return marker({ task: ticket });
+}
+
+export function pullTicket(body: string): string | null {
+  const found = readMarkers(body).find((m) => m.task || m.ticket);
+  return found?.task ?? found?.ticket ?? null;
+}
+
+const REPLY_MARKER = marker({ reply: 1 });
+
+export function markReply(body: string): string {
+  return `${body}\n\n${REPLY_MARKER}`;
+}
+
+export function isMarkedReply(body: string): boolean {
+  return readMarkers(body).some((m) => m.reply);
+}
+
 export function signOff(label: SignOff, ref: string | number = ""): string {
   const reference = ref === "" ? "" : ` · ref ${ref}`;
   return `_Foreman · ${label}${reference}_`;

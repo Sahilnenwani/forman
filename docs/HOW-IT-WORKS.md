@@ -36,14 +36,27 @@ It asks instead of guessing. The question shows up under **Needs you** on the da
 
 When the fix belongs in another service, the dashboard gives you two more buttons. **Assign to someone** hands the ticket to a teammate with a comment Foreman drafted. **Foreman takes it up** adds that repo to the run and carries on.
 
+When the whole fix belongs in another repo, it depends whose repo that is:
+
+1. **One of yours.** Foreman moves there by itself, once per run. Before a second move it asks.
+2. **Someone else's.** Foreman asks first. It says who worked there lately, so you know who to assign. If the change is small, it offers to do it for you.
+
+Your repos are the ones in `myTicketRepos`. Leave that empty and every repo you set up counts as yours.
+
 If it still cannot finish, it hands the ticket back with a comment that says why.
+
+## When your team runs more than one
+
+Each Foreman works only on the pull requests it opened, or that your GitHub account opened. It looks at a teammate's but never comments on them or pushes to them. It also refuses to start a ticket a teammate already has in progress.
 
 ## What keeps it in line
 
 1. **Limits** on money, runs and size. A change that touches too many files or lines is never pushed.
 2. **Blocked paths.** Changes to CI workflows, `.env` files and private keys are never pushed.
 3. **A supervisor** that watches live runs and stops one that repeats itself or breaks a hard rule.
-4. **Stop all**, which ends every run at once.
+4. **It starts over instead of patching a patch.** When the approach is wrong, Foreman throws that version away and builds the ticket again, once per pull request. If the second version goes wrong too, it stops and asks you.
+5. **It reads the whole change itself before saying "ready".** A clean bot review is not enough.
+6. **Stop all**, which ends every run at once.
 
 These lower the risk. They do not remove it. The real safety net is a narrow GitHub token and a protected main branch: see [Setup](SETUP.md#github-token).
 

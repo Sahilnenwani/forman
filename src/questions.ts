@@ -4,7 +4,7 @@ import { db } from "./db.js";
 import { addJournal } from "./journal.js";
 import { clip, errorMessage, log, redact } from "./log.js";
 import { isWorkerText, readMarkers, signOff, withoutMarkers, type SignOff } from "./markers.js";
-import { neededServiceSchema, type AgentQuestion, type NeededService } from "./result.js";
+import { savedServiceSchema, type AgentQuestion, type NeededService } from "./result.js";
 import type { Ticket, TicketComment } from "./types.js";
 
 export type Decision = "approve" | "reject" | "handed";
@@ -177,7 +177,7 @@ function parseOptions(raw: string): string[] {
 function parseService(raw: string): NeededService | null {
   if (!raw) return null;
   try {
-    return neededServiceSchema.parse(JSON.parse(raw));
+    return savedServiceSchema.parse(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -271,7 +271,28 @@ function markPosted(id: string): void {
 
 function cleanService(service: NeededService | null): NeededService | null {
   if (!service) return null;
-  return { name: redact(service.name), repo: redact(service.repo), comment: redact(service.comment) };
+  return { ...service, name: redact(service.name), repo: redact(service.repo), comment: redact(service.comment) };
+}
+
+export function settleMove(id: string, repos: string[]): void {
+  const service = findQuestion(id)?.service;
+  if (!service?.move) return;
+  const settled: NeededService = { ...service, move: { ...service.move, repos } };
+  db().prepare("update questions set service = ? where id = ?").run(JSON.stringify(settled), id);
+}
+
+function agreedToMove(q: QuestionRecord): boolean {
+  return q.decision === "approve" || (q.decision === null && q.via === "linear");
+}
+
+export function agreedRepos(ticket: string): string[] {
+  const answered = select("where ticket = ? and status = 'answered' order by asked_at", ticket);
+  return answered.filter(agreedToMove).flatMap((q) => q.service?.move?.repos ?? []);
+}
+
+export function moveFromReply(run: string): string[] {
+  const last = questionsForRun(run).filter((q) => q.status === "answered").at(-1);
+  return last?.via === "linear" && agreedToMove(last) ? (last.service?.move?.repos ?? []) : [];
 }
 
 export async function askQuestion(ctx: Context, ticket: Ticket, runId: string, q: AgentQuestion): Promise<string> {

@@ -10,15 +10,18 @@ const KIND_LABEL = { understanding: "Understanding", purpose: "Purpose", decisio
 const AGENT_LABEL = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", gemini: "Gemini", agy: "Antigravity" };
 const COORD_KINDS = new Set(["review", "finding", "verdict"]);
 const SOURCE_LABEL = { agent: "agent", linear: "Linear", github: "GitHub", dashboard: "dashboard", foreman: "Foreman" };
-const RELOAD_EVENTS = /^(agent\.journal|question\.|run\.end|control\.|runner\.pr_opened|pr\.opened|supervisor\.|watcher\.review_end|watcher\.pr_merged|watcher\.moved_to_qa|ticket\.status_updated|queue\.|schedule\.|chat\.|staging\.)/;
+const RELOAD_EVENTS = /^(agent\.journal|question\.|run\.(start|end|waiting_for_slot|wait_cancelled)|control\.|runner\.pr_opened|pr\.opened|supervisor\.|watcher\.review_end|watcher\.pr_merged|watcher\.moved_to_qa|ticket\.status_updated|queue\.|schedule\.|chat\.|staging\.)/;
 const SEVERITY_LABEL = { info: "Tip", watch: "Watch", warn: "Warning", stop: "Rule broken" };
 const SIGNAL_LABEL = { repeat: "Repeating itself", failing: "Same command failing", cycle: "Going in circles", "no-edits": "No file changes", "blocked-path": "Blocked file edited", "forbidden-command": "Forbidden command", judge: "Judge", tip: "Faster way" };
 const VERDICT_LABEL = { good: "Good run", mixed: "Mixed run", poor: "Poor run" };
 const CHECK_LABEL = { on_track: "on track", stuck: "stuck", off_track: "off track", rule_broken: "rule broken" };
 const MODE_LABEL = { off: "off", watch: "watching", stop: "enforcing" };
 const PR_EVENTS = new Set(["runner.pr_opened", "pr.opened"]);
-const END_STEP = { running: ["Done", ""], review: ["In review", "review"], merged: ["Merged", "merged"], done: ["Done", "finished"], question: ["Needs you", "asked"], failed: ["Failed", "failed"], stopped: ["Stopped", "stopped"] };
-const HERO_STATE = { running: "Running", review: "In review", merged: "Merged", done: "Done", failed: "Failed", stopped: "Stopped", question: "Needs you" };
+const WAIT_NAME = { chat: "Rework", fix: "Review fix", staging: "Staging check", ticket: "New run" };
+const CHAT_NAME = { rework: "Rework", staging: "Staging check", ask: "Answer" };
+const CHAT_WORK = { rework: "Reworking the PR", staging: "Testing on staging", ask: "Reading the code to answer you" };
+const END_STEP = { running: ["Done", ""], waiting: ["Waiting", ""], review: ["In review", "review"], merged: ["Merged", "merged"], done: ["Done", "finished"], question: ["Needs you", "asked"], failed: ["Failed", "failed"], stopped: ["Stopped", "stopped"] };
+const HERO_STATE = { running: "Running", waiting: "Waiting for a slot", review: "In review", merged: "Merged", done: "Done", failed: "Failed", stopped: "Stopped", question: "Needs you" };
 const HERO_FALLBACK = { running: "Working on it now.", review: "Pull request open. Marked done once GitHub says it is ready to merge.", merged: "Pull request merged.", done: "Finished.", failed: "Failed with no reason recorded.", stopped: "Stopped.", question: "Waiting for your answer." };
 const AZ_STATE_LABEL = { off: "Off", asleep: "Not running", reviewing: "Reviewing", watching: "Watching", queued: "Queued", idle: "Idle" };
 const AZ_STEPS = ["watch", "review", "learn", "apply"];
@@ -365,7 +368,17 @@ function hasReadyOpenPr(run) {
   return rem.some((s) => s.state === "open") && rem.every((s) => s.state !== "open" || s.ready);
 }
 
+function waitName(item) {
+  return WAIT_NAME[item.kind] || "Run";
+}
+
+function waitingFollowUp(run, state = view.state) {
+  return ((state && state.waiting) || []).find((w) => w.parent === run.id && w.kind !== "staging") || null;
+}
+
 function effectiveStatus(run) {
+  if (run.status === "running") return "running";
+  if (waitingFollowUp(run)) return "waiting";
   if (isMergedRun(run)) return "merged";
   if (run.status === "done" && hasReadyOpenPr(run)) return "review";
   return run.status;
@@ -601,12 +614,8 @@ function renderScheduleFooter(state) {
   }
 
   const watchAt = schedule ? schedule.nextWatchAt || schedule.nextAt : null;
-  if (watchAt && !(schedule && schedule.runningPass)) {
-    watchEl.textContent = `PR check ${plannedText(watchAt)}`;
-    watchEl.hidden = false;
-  } else {
-    watchEl.hidden = true;
-  }
+  watchEl.hidden = !watchAt || Boolean(schedule.runningPass);
+  if (!watchEl.hidden) watchEl.textContent = schedule.checkingPrs ? "Checking PRs now" : `PR check ${plannedText(watchAt)}`;
 
   runNowBtn.disabled = !canAct() || !state.canTriggerSchedule || Boolean(schedule && schedule.runningPass);
   runNowBtn.title = runNowTitle(state, schedule);
@@ -677,29 +686,67 @@ function openPendingComm(comm) {
   setActivityTab("comms");
 }
 
-function queueItemNode(item, index) {
+function queueCancelButton(label, cancelIt) {
+  const cancel = el("button", "ghost queue-cancel", "×");
+  cancel.type = "button";
+  cancel.title = label;
+  cancel.setAttribute("aria-label", label);
+  cancel.addEventListener("click", async () => {
+    cancel.disabled = true;
+    await cancelIt();
+    cancel.disabled = false;
+  });
+  return cancel;
+}
+
+function queueRow(place, ticket, what) {
   const li = el("li", "queue-item");
   const info = el("div", "queue-info");
-  info.append(el("span", "queue-tid", item.ticket), el("span", "queue-repos", (item.repos || []).join(", ")));
-  li.append(el("span", "queue-pos", `#${index + 1}`), info);
-  if (canAct()) {
-    const cancel = el("button", "ghost queue-cancel", "×");
-    cancel.type = "button";
-    cancel.title = `Remove ${item.ticket} from queue`;
-    cancel.setAttribute("aria-label", `Cancel queued run for ${item.ticket}`);
-    cancel.addEventListener("click", async () => {
-      cancel.disabled = true;
-      try {
-        await post(`/api/queue/${encodeURIComponent(item.ticket)}/cancel`, {});
-        notice(`Removed ${item.ticket} from queue.`);
-        refresh();
-      } catch (err) {
-        cancel.disabled = false;
-        notice(`Could not cancel ${item.ticket}: ${err.message}`);
-      }
-    });
-    li.append(cancel);
+  info.append(el("span", "queue-tid", ticket), el("span", "queue-repos", what));
+  li.append(el("span", "queue-pos", place), info);
+  return li;
+}
+
+async function removeQueued(ticket) {
+  try {
+    await post(`/api/queue/${encodeURIComponent(ticket)}/cancel`, {});
+    notice(`Removed ${ticket} from queue.`);
+    refresh();
+  } catch (err) {
+    notice(`Could not cancel ${ticket}: ${err.message}`);
   }
+}
+
+async function cancelWaitingChat(ticket) {
+  try {
+    const { state } = await post(`/api/tickets/${encodeURIComponent(ticket)}/chat/cancel`, {});
+    notice(`Cancelled before it started on ${ticket}. Nothing was changed.`);
+    if (view.detail && view.detail.run.ticket === ticket) {
+      view.detail.chat = state;
+      renderChat(view.detail);
+    }
+  } catch (err) {
+    notice(`Could not cancel ${ticket}: ${err.message}`, true);
+  }
+  await refresh();
+  if (view.selectedRun) loadDetail();
+}
+
+function queueItemNode(item, index) {
+  const li = queueRow(`#${index + 1}`, item.ticket, (item.repos || []).join(", "));
+  if (canAct()) li.append(queueCancelButton(`Remove ${item.ticket} from queue`, () => removeQueued(item.ticket)));
+  return li;
+}
+
+function waitedFor(item) {
+  return formatSeconds((Date.now() - Date.parse(item.since)) / 1000);
+}
+
+function waitingItemNode(item) {
+  const li = queueRow("next", item.ticket, `${waitName(item)}, waiting ${waitedFor(item)}`);
+  li.classList.add("is-waiting");
+  if (item.reason) li.title = item.reason;
+  if (item.canCancel && canAct()) li.append(queueCancelButton(`Cancel the ${waitName(item).toLowerCase()} on ${item.ticket}`, () => cancelWaitingChat(item.ticket)));
   return li;
 }
 
@@ -712,16 +759,18 @@ function activeSlotInfo(state = view.state) {
 }
 
 function renderQueue(state) {
+  const waiting = state.waiting || [];
   const list = state.queue || [];
+  const total = waiting.length + list.length;
   const { active, limit, full } = activeSlotInfo(state);
   const slots = $("queue-slots");
   slots.textContent = `${active}/${limit} slots`;
   slots.className = full ? "queue-slots full" : "queue-slots";
   const count = $("queue-count");
-  count.hidden = list.length === 0;
-  if (list.length > 0) count.textContent = String(list.length);
-  $("queue-list").hidden = list.length === 0;
-  if (list.length > 0) $("queue-list").replaceChildren(...list.map(queueItemNode));
+  count.hidden = total === 0;
+  if (total > 0) count.textContent = String(total);
+  $("queue-list").hidden = total === 0;
+  if (total > 0) $("queue-list").replaceChildren(...waiting.map(waitingItemNode), ...list.map(queueItemNode));
   if ($("start-dialog") && $("start-dialog").open) syncStartButtons();
 }
 
@@ -736,7 +785,7 @@ function latestRunByTicket(runs) {
 function matchesTicketFilter(run, filter, state) {
   if (filter === "all") return true;
   const eff = effectiveStatus(run);
-  if (filter === "running") return eff === "running";
+  if (filter === "running") return eff === "running" || eff === "waiting";
   if (filter === "review") return eff === "review";
   if (filter === "merged") return eff === "merged";
   if (filter === "question") return eff === "question";
@@ -867,6 +916,7 @@ function runItem(run, extra = "") {
   }
   const now = view.nowByRun.get(run.liveRound || run.id);
   if (run.status === "running" && now) b.append(el("span", "now", now));
+  if (eff === "waiting") b.append(el("span", "now", `${waitName(waitingFollowUp(run))} waiting for a slot`));
   const health = runHealth(run);
   if (health) b.append(health);
 
@@ -944,7 +994,7 @@ function runsKey(runs) {
   const rows = runs.map((r) => {
     const info = ticketInfoFor(r.ticket);
     const prStates = (r.remaining || []).map((p) => `${p.state}:${p.ready}`).join(",");
-    return [r.id, r.status, r.costUsd, r.endedAt, r.detail, (r.rounds || []).length, r.liveRound, blockerCount(r), prStates, info ? info.status : "", view.nowByRun.get(r.liveRound || r.id)];
+    return [r.id, effectiveStatus(r), r.costUsd, r.endedAt, r.detail, (r.rounds || []).length, r.liveRound, blockerCount(r), prStates, info ? info.status : "", view.nowByRun.get(r.liveRound || r.id)];
   });
   const health = view.state ? view.state.health : null;
   return JSON.stringify([view.selectedRun, view.filter, view.search, minute, rows, health, [...view.openTickets]]);
@@ -1346,7 +1396,7 @@ function renderCaseHead(data) {
   const hasOpenQuestion = (data.questions || []).some((q) => q.status === "open");
   const isAnsweredQuestion = run.status === "question" && !hasOpenQuestion;
   const canRetry = (run.status === "failed" || run.status === "stopped" || isAnsweredQuestion) && Boolean(view.state && view.state.canStart);
-  retry.hidden = !canRetry;
+  retry.hidden = !canRetry || eff === "waiting";
   const retrying = view.retryingRun === run.id;
   retry.disabled = !canAct() || retrying;
   retry.textContent = retrying ? "Starting..." : (isAnsweredQuestion ? "Resume run" : "Retry run");
@@ -1359,7 +1409,7 @@ function renderCaseHead(data) {
 
   const runStatusWrap = $("d-run-status-wrap");
   const runStatusSel = $("d-run-status");
-  const showManualRunStatus = eff !== "running";
+  const showManualRunStatus = eff !== "running" && eff !== "waiting";
   runStatusWrap.hidden = !showManualRunStatus;
   if (showManualRunStatus) {
     const manualVal = ["done", "review", "stopped", "failed"].includes(run.status) ? run.status : "done";
@@ -1372,11 +1422,27 @@ function renderCaseHead(data) {
   }
   retry.title = canAct() ? `Retry ${run.ticket} on ${run.repo}` : "Unlock dashboard controls to retry this run";
 
-  const stop = $("d-stop");
-  stop.hidden = run.status !== "running";
+  renderStopButton(run);
+}
+
+function stopButtonText(run, stopping) {
+  if (stopping) return "Stopping...";
+  if (run.status !== "running") return "Cancel rework";
+  return run.liveRound ? "Stop follow-up" : "Stop run";
+}
+
+function renderStopButton(run) {
+  const waiting = waitingFollowUp(run);
   const stopping = Boolean(view.state && view.state.control.stopRuns.includes(run.liveRound || run.id));
-  stop.disabled = !canAct() || stopping;
-  $("d-stop-text").textContent = stopping ? "Stopping..." : run.liveRound ? "Stop follow-up" : "Stop run";
+  $("d-stop").hidden = run.status !== "running" && !(waiting && waiting.canCancel);
+  $("d-stop").disabled = !canAct() || stopping;
+  $("d-stop-text").textContent = stopButtonText(run, stopping);
+}
+
+function syncCaseStatus() {
+  if (!view.detail || $("d-hero").dataset.status === effectiveStatus(view.detail.run)) return;
+  renderCaseHead(view.detail);
+  renderSteps(view.detail);
 }
 
 function reachedSteps(data) {
@@ -2544,16 +2610,47 @@ function chatMessageNode(msg) {
   return item;
 }
 
+function nameList(names) {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+function slotWaitText(waiting) {
+  const parts = [];
+  const { running, ahead } = waiting;
+  if (running.length > 0) parts.push(`${nameList(running)} ${running.length === 1 ? "is" : "are"} running now.`);
+  if (ahead > 0) parts.push(`${many(ahead, "other run")} ${ahead === 1 ? "goes" : "go"} first.`);
+  parts.push("It starts by itself as soon as a slot is free.");
+  return parts.join(" ");
+}
+
+function chatBusyLines(chat) {
+  if (chat.waiting) {
+    return [`${CHAT_NAME[chat.activeMode] || "This"} is waiting for a free slot (${waitedFor(chat.waiting)})`, slotWaitText(chat.waiting)];
+  }
+  const title = CHAT_WORK[chat.activeMode] || "Working";
+  const step = chat.runId ? view.nowByRun.get(chat.runId) : "";
+  return [chat.since ? `${title} (${waitedFor(chat)})` : title, step || "Getting the code ready."];
+}
+
+function renderChatBusy(chat) {
+  $("chat-busy").hidden = !chat.busy;
+  if (!chat.busy) return;
+  const [title, sub] = chatBusyLines(chat);
+  $("chat-busy").classList.toggle("is-waiting", Boolean(chat.waiting));
+  $("chat-busy-text").textContent = title;
+  $("chat-busy-sub").textContent = sub;
+  $("chat-follow").hidden = Boolean(chat.waiting) || chat.activeMode === "ask";
+  $("chat-cancel").hidden = !chat.waiting;
+  $("chat-cancel").disabled = !canAct();
+}
+
 function renderChat(data) {
   const chat = data.chat || { busy: false, activeMode: null, messages: [] };
   const msgs = chat.messages || [];
   $("rt-chat-n").textContent = msgs.length > 0 ? String(msgs.length) : "";
   $("chat-empty").hidden = msgs.length > 0;
-  $("chat-busy").hidden = !chat.busy;
-  if (chat.busy) {
-    const label = chat.activeMode === "rework" ? "Reworking PR branch and running checks..." : chat.activeMode === "staging" ? "Running Playwright staging verification..." : "Inspecting codebase to answer your question...";
-    $("chat-busy-text").textContent = label;
-  }
+  renderChatBusy(chat);
   const key = JSON.stringify({ len: msgs.length, last: msgs.at(-1)?.id ?? 0, busy: chat.busy });
   if (key !== view.chatKey) {
     view.chatKey = key;
@@ -3671,8 +3768,13 @@ function renderScheduleLiveMetrics(schedule) {
   }
 
   const watchAt = schedule.nextWatchAt || schedule.nextAt;
-  $("sc-next-watch").textContent = watchAt ? time(watchAt) : "None yet";
-  $("sc-next-watch-sub").textContent = watchAt ? countdownText(watchAt) : "";
+  if (schedule.runningPass || schedule.checkingPrs) {
+    $("sc-next-watch").textContent = "Running now";
+    $("sc-next-watch-sub").textContent = "";
+  } else {
+    $("sc-next-watch").textContent = watchAt ? time(watchAt) : "None yet";
+    $("sc-next-watch-sub").textContent = watchAt ? countdownText(watchAt) : "";
+  }
 
   $("sc-last-pass").textContent = schedule.lastPassAt ? time(schedule.lastPassAt) : "None yet";
   $("sc-last-pass-sub").textContent = schedule.lastPassAt ? ago(schedule.lastPassAt) : "";
@@ -5090,6 +5192,7 @@ function addEvent(event) {
   prependCapped($("feed"), eventRow(event));
   applyLogFilter();
   if (event.event === "agent.tool" && view.state) renderRuns(view.state);
+  if (event.event === "agent.tool" && view.detail && view.detail.chat) renderChatBusy(view.detail.chat);
   if (!RELOAD_EVENTS.test(String(event.event))) return;
   const matchesTicket = view.detail && event.ticket && String(event.ticket).toUpperCase() === String(view.detail.run.ticket).toUpperCase();
   if (inSelectedRun(event.run) || matchesTicket) scheduleDetail();
@@ -5172,7 +5275,7 @@ function submitHalt(event) {
   act("/api/halt", { reason }, "Stop sent. Running agents stop within seconds.");
 }
 
-const picker = { rows: [], repos: [], shown: [], active: 0, input: null, row: null, load: 0 };
+const picker = { rows: [], repos: [], shown: [], active: 0, input: null, row: null, load: 0, search: { query: "", state: "idle", note: "" }, searchTimer: 0, loading: false };
 
 function findRepo(text) {
   const wanted = text.trim().toLowerCase();
@@ -5345,26 +5448,53 @@ function estimateKey(estimate) {
   return estimate === null ? "none" : String(estimate);
 }
 
+function startButtonText(row, full) {
+  if (row.choice.moveTo) return full ? "Move and queue" : "Move and start";
+  return full ? "Queue" : "Start";
+}
+
 function syncStartButtons() {
   const { full } = activeSlotInfo();
   for (const row of picker.rows) {
     if (!row.button) continue;
     row.button.disabled = row.repos.length === 0 || Boolean(row.queued);
-    if (!row.queued) row.button.textContent = full ? "Queue" : "Start";
+    if (!row.queued) row.button.textContent = startButtonText(row, full);
   }
 }
 
-function ticketRow(choice) {
-  const row = { choice, li: el("li", choice.startable ? "start-row" : "start-row blocked"), repos: [], edited: false, button: null };
+async function askForPick(row) {
+  const { ticket } = row.choice;
+  row.why.textContent = "Suggesting a repo...";
+  row.why.classList.add("loading");
+  try {
+    const picks = await getJson(`/api/repo-picks?ticket=${encodeURIComponent(ticket)}`);
+    showPick(row, picks[ticket]);
+  } catch (err) {
+    row.why.classList.remove("loading");
+    offerPick(row, `Could not suggest a repo: ${err.message} `);
+  }
+}
+
+function offerPick(row, problem = "") {
+  const ask = el("button", "pick-ask", problem ? "Try again" : "Suggest a repo");
+  ask.type = "button";
+  ask.addEventListener("click", () => askForPick(row));
+  row.why.replaceChildren(problem, ask);
+}
+
+function ticketRow(choice, group) {
+  const row = { choice, group, li: el("li", choice.startable ? "start-row" : "start-row blocked"), repos: [], edited: false, button: null };
   const body = el("div", "start-body");
   const link = webLink("start-ticket", choice.ticket, choice.url);
-  const meta = [choice.status, choice.estimate === null ? "No estimate" : `Estimate ${choice.estimate}`, choice.labels.join(", ")].filter(Boolean).join(" · ");
+  const estimate = choice.estimate === null ? "No estimate" : `Estimate ${choice.estimate}`;
+  const meta = [choice.status, estimate, choice.labels.join(", "), choice.assignedToOther ? "Assigned to someone else" : ""].filter(Boolean).join(" · ");
   body.append(link, el("p", "start-title", choice.title), el("p", "start-why", meta));
   row.li.append(body);
   if (!choice.startable) {
     body.append(el("p", "start-why", `Blocked: ${choice.reasons.join("; ")}`));
     return row;
   }
+  if (choice.moveTo) body.append(el("p", "start-move", `Starting moves it from ${choice.status} to ${choice.moveTo} on Linear.`));
   row.field = el("div", "repo-field");
   row.field.addEventListener("click", (event) => {
     if (event.target === row.field) row.input.focus();
@@ -5374,9 +5504,15 @@ function ticketRow(choice) {
   row.button = el("button", "go small", "Start");
   row.button.type = "button";
   row.button.addEventListener("click", () => {
-    if (row.repos.length > 0) startTicket(row.choice.ticket, row.repos);
+    if (row.repos.length > 0) startTicket(row);
   });
-  row.why = el("p", "pick-why loading", "Suggesting repos...");
+  row.why = el("p", "pick-why");
+  if (group === "ready") {
+    row.why.textContent = "Suggesting repos...";
+    row.why.classList.add("loading");
+  } else {
+    offerPick(row);
+  }
   const bar = el("div", "start-pick");
   bar.append(row.field, row.button, row.why);
   setRowRepos(row, []);
@@ -5400,96 +5536,190 @@ function buildFilters(choices) {
   fillFilter("start-by-status", "All statuses", plain(choices.map((c) => c.status)));
   fillFilter("start-by-label", "All labels", plain(choices.flatMap((c) => c.labels)));
   fillFilter("start-by-estimate", "Any estimate", estOpts);
-  $("start-search").value = "";
-  $("start-filters").hidden = choices.length < 2;
 }
 
 function ticketCountText(shown, total) {
   const { active, limit, full } = activeSlotInfo();
   const slotNote = full ? ` · ${active}/${limit} slots busy (new picks will queue)` : ` · ${active}/${limit} slots active`;
-  if (total === 0) return "No eligible tickets found.";
+  if (total === 0) return "No open tickets are assigned to you. Search to find any ticket by ID or words.";
   if (shown === total) return `${many(shown, "ticket")}${slotNote}.`;
   return `Showing ${shown} of ${total} tickets${slotNote}.`;
 }
 
-function applyFilters() {
+const START_GROUPS = [
+  { key: "ready", title: "Ready to start" },
+  { key: "other", title: "Your other open tickets" },
+  { key: "found", title: "More from Linear" },
+];
+const SEARCH_WAIT_MS = 300;
+
+function idleSearch() {
+  return { query: "", state: "idle", note: "" };
+}
+
+function matchesStartFilters(choice) {
   const status = $("start-by-status").value;
   const label = $("start-by-label").value;
   const estimate = $("start-by-estimate").value;
-  const words = $("start-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  if (status && choice.status !== status) return false;
+  if (label && !choice.labels.includes(label)) return false;
+  return !estimate || estimateKey(choice.estimate) === estimate;
+}
+
+function matchesStartSearch(row) {
+  const { query, state } = picker.search;
+  if (row.group === "found" && state === "done") return true;
+  const c = row.choice;
+  const text = `${c.ticket} ${c.title} ${c.status} ${c.labels.join(" ")}`.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+
+function startStatusText(shown) {
+  const { query, state, note } = picker.search;
+  if (picker.loading && shown === 0) return "Loading Linear tickets...";
+  const count = ticketCountText(shown, picker.rows.length);
+  if (state === "error") return `Could not search Linear: ${note}`;
+  if (state === "searching") return shown === 0 ? `Looking in Linear for "${query}"...` : `${count} Looking in Linear too...`;
+  if (shown === 0 && query) return note || `Nothing matches "${query}". Check the ID, try other words or clear the filters.`;
+  return note ? `${count} ${note}` : count;
+}
+
+function showStartRows(rows) {
+  const list = $("start-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const groups = START_GROUPS.map((g) => ({ ...g, rows: rows.filter((r) => r.group === g.key) })).filter((g) => g.rows.length > 0);
+  const onlyReady = groups.length === 1 && groups[0].key === "ready";
+  list.replaceChildren(...groups.flatMap((g) => [...(onlyReady ? [] : [el("li", "start-group", g.title)]), ...g.rows.map((r) => r.li)]));
+  if (focused?.isConnected) focused.focus();
+}
+
+function applyFilters() {
   closeRepoPop();
-  for (const row of picker.rows) {
-    const c = row.choice;
-    const text = `${c.ticket} ${c.title} ${c.labels.join(" ")}`.toLowerCase();
-    const ok = (!status || c.status === status) && (!label || c.labels.includes(label)) && (!estimate || estimateKey(c.estimate) === estimate) && words.every((w) => text.includes(w));
-    row.li.hidden = !ok;
+  const shown = picker.rows.filter((r) => matchesStartFilters(r.choice) && matchesStartSearch(r));
+  showStartRows(shown);
+  $("start-status").classList.toggle("start-error", picker.search.state === "error");
+  $("start-status").textContent = startStatusText(shown.length);
+}
+
+function keepFound(choices) {
+  const loaded = picker.rows.filter((r) => r.group !== "found");
+  const known = new Map(picker.rows.map((r) => [r.choice.ticket, r]));
+  const own = new Set(loaded.map((r) => r.choice.ticket));
+  const extra = choices.filter((c) => !own.has(c.ticket));
+  picker.rows = [...loaded, ...extra.map((c) => known.get(c.ticket) ?? ticketRow(c, "found"))];
+}
+
+async function searchLinear(search) {
+  try {
+    const { tickets, note } = await getJson(`/api/ticket-search?q=${encodeURIComponent(search.query)}`);
+    if (picker.search !== search) return;
+    keepFound(tickets);
+    Object.assign(search, { state: "done", note });
+  } catch (err) {
+    if (picker.search !== search) return;
+    keepFound([]);
+    Object.assign(search, { state: "error", note: err.message });
   }
-  const shown = picker.rows.filter((r) => !r.li.hidden).length;
+  applyFilters();
+  syncStartButtons();
+}
+
+function searchTyped() {
+  const query = $("start-search").value.trim();
+  const wide = query.length >= 2;
+  clearTimeout(picker.searchTimer);
+  const search = { query, state: wide ? "searching" : "idle", note: "" };
+  picker.search = search;
+  if (wide) picker.searchTimer = setTimeout(() => searchLinear(search), SEARCH_WAIT_MS);
+  else keepFound([]);
+  applyFilters();
+}
+
+function resetStartList() {
+  clearTimeout(picker.searchTimer);
+  picker.loading = false;
+  picker.rows = [];
+  picker.search = idleSearch();
+  $("start-search").value = "";
   $("start-status").classList.remove("start-error");
-  $("start-status").textContent = ticketCountText(shown, picker.rows.length);
+  $("start-list").replaceChildren();
+  $("start-note").hidden = true;
+  buildFilters([]);
+}
+
+function showLoadedTickets(choices) {
+  picker.loading = false;
+  const own = new Set(choices.map((c) => c.ticket));
+  const found = picker.rows.filter((r) => r.group === "found" && !own.has(r.choice.ticket));
+  picker.rows = [...choices.map((c) => ticketRow(c, c.moveTo ? "other" : "ready")), ...found];
+  buildFilters(choices);
+  applyFilters();
+  syncStartButtons();
+}
+
+async function suggestRepos(load) {
+  try {
+    const picks = await getJson("/api/repo-picks");
+    if (load !== picker.load) return;
+    for (const row of picker.rows) if (row.why && row.group === "ready") showPick(row, picks[row.choice.ticket]);
+  } catch (err) {
+    if (load !== picker.load) return;
+    $("start-note").textContent = `Could not suggest repos: ${err.message}`;
+    $("start-note").hidden = false;
+  }
 }
 
 async function loadTickets() {
   const load = ++picker.load;
-  $("start-status").classList.remove("start-error");
-  $("start-list").replaceChildren();
-  $("start-filters").hidden = true;
-  $("start-note").hidden = true;
-  picker.rows = [];
+  resetStartList();
+  $("start-filters").hidden = setupNeedsKeys();
   if (setupNeedsKeys()) {
     $("start-status").textContent = "Connect Linear and GitHub first. The steps are on the Today page.";
     return;
   }
+  $("start-search").focus();
+  picker.loading = true;
   $("start-status").textContent = "Loading Linear tickets...";
   try {
     const [choices, repoList] = await Promise.all([
       getJson("/api/tickets"),
       getJson("/api/repos").catch((err) => ({ repos: [], note: `Could not load repos: ${err.message}` })),
     ]);
-    picker.repos = repoList.repos;
     if (load !== picker.load) return;
-    picker.rows = choices.map(ticketRow);
-    $("start-list").replaceChildren(...picker.rows.map((r) => r.li));
+    picker.repos = repoList.repos;
     $("start-note").textContent = repoList.note;
     $("start-note").hidden = !repoList.note;
-    buildFilters(choices);
-    applyFilters();
-    syncStartButtons();
-    if (picker.rows.length > 0) {
-      getJson("/api/repo-picks").then((picks) => {
-        if (load !== picker.load) return;
-        for (const row of picker.rows) if (row.why) showPick(row, picks[row.choice.ticket]);
-      }).catch((err) => {
-        if (load === picker.load) {
-          $("start-note").textContent = `Could not suggest repos: ${err.message}`;
-          $("start-note").hidden = false;
-        }
-      });
-    }
+    showLoadedTickets(choices);
+    if (picker.rows.some((r) => r.why && r.group === "ready")) suggestRepos(load);
   } catch (err) {
+    if (load !== picker.load) return;
+    picker.loading = false;
     $("start-status").textContent = `Could not load tickets: ${err.message}`;
     $("start-status").classList.add("start-error");
   }
 }
 
-async function startTicket(ticket, repos) {
+function showQueuedStart(row, result) {
+  row.queued = true;
+  row.button.textContent = `Queued #${result.position}`;
+  row.button.disabled = true;
+  const text = `${result.started} queued (#${result.position}) and starts automatically when a slot opens.`;
+  $("start-status").textContent = text;
+  notice(text);
+  syncStartButtons();
+}
+
+async function startTicket(row) {
+  const { ticket, moveTo } = row.choice;
   for (const button of $("start-list").querySelectorAll(".go")) button.disabled = true;
   $("start-status").classList.remove("start-error");
-  $("start-status").textContent = `Starting ${ticket}...`;
+  $("start-status").textContent = moveTo ? `Moving ${ticket} to ${moveTo} and starting...` : `Starting ${ticket}...`;
   const notes = ($("start-notes").value || "").trim();
   try {
-    const result = await post("/api/tickets/start", { ticket, repos, ...(notes ? { notes } : {}) });
+    const result = await post("/api/tickets/start", { ticket, repos: row.repos, ...(notes ? { notes } : {}), ...(moveTo ? { moveStatus: true } : {}) });
     $("start-notes").value = "";
     if (result.queued) {
-      const row = picker.rows.find((r) => r.choice.ticket === ticket);
-      if (row && row.button) {
-        row.queued = true;
-        row.button.textContent = `Queued #${result.position}`;
-        row.button.disabled = true;
-      }
-      $("start-status").textContent = `${result.started} queued (#${result.position}) and starts automatically when a slot opens.`;
-      notice(`${result.started} queued (#${result.position}) and starts automatically when a slot opens.`);
-      syncStartButtons();
+      showQueuedStart(row, result);
     } else {
       $("start-dialog").close();
       notice(`Started ${result.started} in ${result.repos.join(", ")}.`);
@@ -5712,6 +5942,7 @@ async function stopSelected() {
   const id = view.selectedRun;
   if (!id) return;
   const run = view.detail && view.detail.run;
+  if (run && run.status !== "running" && waitingFollowUp(run)) return cancelWaitingChat(run.ticket);
   const isFollowUp = Boolean(run && (run.liveRound || run.kind === "fix"));
   const ticket = run ? run.ticket : `run ${id}`;
   const ok = await askConfirm({
@@ -5792,6 +6023,7 @@ async function refreshOnce(quiet) {
     updateCodingButtons();
     updateSettingsButtons();
     updateChatControls();
+    syncCaseStatus();
     reloadIfAccessChanged();
   } catch (err) {
     view.loadFailed = true;
@@ -5930,7 +6162,7 @@ function bindEvents() {
   $("banner-resume").addEventListener("click", resumeAll);
   $("open-start").addEventListener("click", openStartDialog);
   $("start-close").addEventListener("click", () => $("start-dialog").close());
-  $("start-search").addEventListener("input", applyFilters);
+  $("start-search").addEventListener("input", searchTyped);
   for (const id of ["start-by-status", "start-by-label", "start-by-estimate"]) $(id).addEventListener("change", applyFilters);
   $("start-list").addEventListener("scroll", closeRepoPop);
   window.addEventListener("resize", closeRepoPop);
@@ -6022,6 +6254,8 @@ function bindEvents() {
   }
   $("chat-send").addEventListener("click", () => sendChatMessage());
   $("chat-unlock-btn").addEventListener("click", () => openTokenPop());
+  $("chat-follow").addEventListener("click", () => setRunTab("timeline"));
+  $("chat-cancel").addEventListener("click", () => view.detail && cancelWaitingChat(view.detail.run.ticket));
   $("chat-input").addEventListener("input", autoResizeChatInput);
   $("chat-input").addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {

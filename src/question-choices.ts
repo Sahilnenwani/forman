@@ -1,8 +1,8 @@
 import type { Context } from "./context.js";
 import { errorMessage, log } from "./log.js";
 import { StartRefused, type ManualStart } from "./manual.js";
-import { answerQuestion, findQuestion, handOverBody, type QuestionRecord } from "./questions.js";
-import type { RepoChoice } from "./repo-catalog.js";
+import { answerQuestion, findQuestion, handOverBody, settleMove, type QuestionRecord } from "./questions.js";
+import type { RepoChoice, RepoList } from "./repo-catalog.js";
 import { findRun, setRunStatus } from "./runs.js";
 import { createTicketPeople, postTicketComment, type HandOver } from "./ticket-people.js";
 import { saveTicketInfo } from "./ticket-info.js";
@@ -61,9 +61,7 @@ async function stopPicking(ctx: Context, ticket: Ticket): Promise<void> {
   await ctx.tracker.removeLabels(ticket.id, requiredLabels).catch((err: unknown) => log("question.label_error", { ticket: ticket.identifier, error: errorMessage(err) }));
 }
 
-async function pushableRepo(manual: ManualStart, asked: string): Promise<RepoChoice> {
-  if (!manual.attachableRepos) throw new StartRefused("adding a repo is not available here");
-  const { repos, note } = await manual.attachableRepos();
+function pushableRepo({ repos, note }: RepoList, asked: string): RepoChoice {
   const repo = repos.find((r) => isRepo(r, asked));
   if (!repo) throw new StartRefused(note || `${asked} is not in the repo list`);
   if (repo.readOnly) throw new StartRefused(`Foreman can only read ${repo.name}, so it cannot make the change there`);
@@ -71,9 +69,25 @@ async function pushableRepo(manual: ManualStart, asked: string): Promise<RepoCho
   return repo;
 }
 
-function takeUpAnswer(repo: RepoChoice, note: string): string {
-  const included = `Do the ${repo.name} part too. ${repo.github} is now part of this run, so make the change there as well as here.`;
-  return [included, note.trim()].filter(Boolean).join("\n\n");
+function shortNames(githubs: string[]): string {
+  return githubs.map((g) => g.split("/").pop()).join(" and ");
+}
+
+interface RunRepos {
+  repos: string[];
+  answer: string;
+}
+
+function addedTo(already: string[], repo: RepoChoice): RunRepos {
+  return { repos: [...already, repo.github], answer: `Do the ${repo.name} part too. ${repo.github} is now part of this run, so make the change there as well as here.` };
+}
+
+function movedTo(already: string[], repo: RepoChoice, asked: string[], list: RepoList): RunRepos {
+  const open = list.repos.filter((r) => !r.readOnly && !r.excluded && asked.some((a) => isRepo(r, a))).map((r) => r.github);
+  const repos = open.includes(repo.github) ? open : [repo.github];
+  const left = already.filter((a) => !repos.some((r) => r.toLowerCase() === a.toLowerCase()));
+  const done = left.length > 0 ? ` ${shortNames(left)} was already checked and is no longer part of this run.` : "";
+  return { repos, answer: `Make the change in ${shortNames(repos)}.${done}` };
 }
 
 export function createQuestionChoices(current: () => Context, manual: ManualStart): QuestionChoices {
@@ -110,11 +124,16 @@ export function createQuestionChoices(current: () => Context, manual: ManualStar
     const question = requireOpen(id);
     const run = question.run ? findRun(question.run) : null;
     if (!run || !manual.updateRunRepos) throw new StartRefused("the run behind this question is gone, start the ticket again instead");
-    const repo = await pushableRepo(manual, input.repo);
+    if (!manual.attachableRepos) throw new StartRefused("adding a repo is not available here");
+    const list = await manual.attachableRepos();
+    const repo = pushableRepo(list, input.repo);
     const already = run.repo.split(",").map((r) => r.trim()).filter(Boolean);
-    await manual.updateRunRepos(run.id, [...already, repo.github]);
+    const move = question.service?.move;
+    const next = move ? movedTo(already, repo, move.repos, list) : addedTo(already, repo);
+    await manual.updateRunRepos(run.id, next.repos);
+    settleMove(id, next.repos);
     const decision = question.kind === "approval" ? "approve" : null;
-    answerQuestion(id, { answer: takeUpAnswer(repo, input.note), decision, by: "dashboard", via: "dashboard" });
+    answerQuestion(id, { answer: [next.answer, input.note.trim()].filter(Boolean).join("\n\n"), decision, by: "dashboard", via: "dashboard" });
     log("question.taken_up", { question: id, ticket: question.ticket, repo: repo.name, by: "dashboard" });
     return { question: settled(id), repo: repo.name };
   }

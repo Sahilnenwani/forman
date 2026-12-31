@@ -1,6 +1,6 @@
 import type { CrossReview } from "./cross-review.js";
 import type { GateFindings } from "./gates.js";
-import { marker } from "./markers.js";
+import { pullMarker } from "./markers.js";
 import type { ReviewNote } from "./prompts.js";
 import type { TicketResult } from "./result.js";
 import type { Ticket } from "./types.js";
@@ -77,6 +77,6 @@ export function prBody(ticket: Ticket, result: TicketResult, _costUsd: number, r
   if (result.howToTest.length > 0) parts.push(`## How to test\n${numbered(result.howToTest)}`);
   if (related.length > 0) parts.push(relatedLine(related));
   if (ticket.url) parts.push(`Linear: [${ticket.identifier}](${ticket.url})`);
-  parts.push(marker({ ticket: ticket.identifier }));
+  parts.push(pullMarker(ticket.identifier));
   return parts.join("\n\n");
 }

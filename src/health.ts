@@ -35,6 +35,7 @@ export interface Schedule {
   activeHours?: string | null;
   outsideActiveHours?: boolean;
   runningPass?: boolean;
+  checkingPrs?: boolean;
 }
 
 const SCHEDULE_FILE = "schedule.json";

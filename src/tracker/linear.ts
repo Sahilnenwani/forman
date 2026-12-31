@@ -26,6 +26,15 @@ query Candidates($filter: IssueFilter!, $after: String) {
   }
 }`;
 
+const SEARCH_QUERY = `
+query SearchTickets($filter: IssueFilter!, $limit: Int!) {
+  issues(first: $limit, filter: $filter, orderBy: updatedAt) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ${ISSUE_FIELDS} }
+  }
+}`;
+const SEARCH_WORDS = 8;
+
 const MUTATION_TIMEOUT_MS = 30_000;
 const RATE_LIMIT_WAITS_MS = [2000, 4000];
 
@@ -100,6 +109,19 @@ function numbersByTeam(identifiers: string[]): Map<string, number[]> {
     if (team && number) teams.set(team, [...(teams.get(team) ?? []), Number(number)]);
   }
   return teams;
+}
+
+function hasWord(word: string): Record<string, unknown> {
+  return { or: [{ title: { containsIgnoreCase: word } }, { description: { containsIgnoreCase: word } }] };
+}
+
+export function searchFilter(query: string, team: string): Record<string, unknown> {
+  const inTeam = { team: { key: { eq: team } } };
+  const [, prefix, digits] = /^(\w+-)?(\d{1,7})$/.exec(query.trim()) ?? [];
+  if (digits && prefix) return { ...inTeam, number: { eq: Number(digits) } };
+  if (digits) return { ...inTeam, or: [{ number: { eq: Number(digits) } }, { title: { containsIgnoreCase: digits } }] };
+  const words = query.trim().split(/\s+/).slice(0, SEARCH_WORDS);
+  return { ...inTeam, state: { type: { nin: CLOSED_STATE_TYPES } }, and: words.map(hasWord) };
 }
 
 function createsSomething(query: string): boolean {
@@ -290,6 +312,16 @@ export class LinearTracker implements Tracker {
     return this.issuesMatching({ or: teams.map(([team, numbers]) => ({ team: { key: { eq: team } }, number: { in: numbers } })) });
   }
 
+  async searchTickets(query: string, team: string, limit: number): Promise<Ticket[]> {
+    const page = await this.gql<IssuesPage>(SEARCH_QUERY, { filter: searchFilter(query, team), limit });
+    return this.toTickets(page);
+  }
+
+  private toTickets(page: IssuesPage): Ticket[] {
+    for (const node of page.issues.nodes) this.knownIssues.set(node.id, { identifier: node.identifier, url: node.url });
+    return page.issues.nodes.map(toTicket);
+  }
+
   private async issuesMatching(filter: Record<string, unknown>): Promise<Ticket[]> {
     const tickets: Ticket[] = [];
     let after: string | null = null;
@@ -298,10 +330,7 @@ export class LinearTracker implements Tracker {
         filter,
         after,
       });
-      for (const node of page.issues.nodes) {
-        this.knownIssues.set(node.id, { identifier: node.identifier, url: node.url });
-      }
-      tickets.push(...page.issues.nodes.map(toTicket));
+      tickets.push(...this.toTickets(page));
       after = page.issues.pageInfo.hasNextPage ? page.issues.pageInfo.endCursor : null;
     } while (after !== null);
     return tickets;

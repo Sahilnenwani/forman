@@ -6,7 +6,7 @@ import { withMcpConfigFile } from "../mcp-store.js";
 import { syncSkillFiles } from "../skills-store.js";
 import { log } from "../log.js";
 import { recordStream } from "../actions.js";
-import { isResultLine, readStreamResult, streamActivity } from "./stream.js";
+import { isResultLine, readStreamResult, startedModel, streamActivity } from "./stream.js";
 
 export type BareMode = "auto" | "always" | "never";
 
@@ -94,6 +94,11 @@ export class ClaudeCodeEngine implements Engine {
     const env = { ...engineEnv(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]), ...(task.extraEnv ?? {}) };
     const bare = useBare(this.settings.bare, env);
     const activeSkillsDir = syncSkillFiles();
+    let model: string | undefined;
+    const onLine = (line: string): void => {
+      model ??= startedModel(line) ?? undefined;
+      logActivity(line);
+    };
     const res = await withMcpConfigFile((mcpFile) =>
       execRaw("claude", this.args(task, bare, mcpFile, activeSkillsDir), {
         cwd: task.cwd,
@@ -101,7 +106,7 @@ export class ClaudeCodeEngine implements Engine {
         input: task.prompt,
         timeoutMs: task.timeoutMs,
         stallMs: task.stallMs,
-        onLine: logActivity,
+        onLine,
         keepLine: isResultLine,
         signal: task.signal,
       }),
@@ -109,8 +114,8 @@ export class ClaudeCodeEngine implements Engine {
     const out = readStreamResult(res.stdout);
     const costUsd = out?.costUsd ?? 0;
     if (res.code !== 0 || !out || out.isError || res.stopped) {
-      throw engineError(`claude-code failed: ${failureDetail(res, out?.result || out?.subtype || "")}`, costUsd);
+      throw engineError(`claude-code failed: ${failureDetail(res, out?.result || out?.subtype || "")}`, costUsd, model);
     }
-    return { costUsd, output: out.result };
+    return { costUsd, output: out.result, model };
   }
 }

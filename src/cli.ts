@@ -43,7 +43,7 @@ import { addressToOpen, planBeforeConfig, planBeforeWork, startError, startsManu
 import { createPrompt, yesNo } from "./onboarding/prompt.js";
 import type { SetupControl } from "./onboarding/status.js";
 import { confirmRules } from "./rules-file.js";
-import { activeRuns, closeOrphanRuns, isTicketActive, reservedNotStarted, reserveTicket, watchControl } from "./runs.js";
+import { busySlots, closeOrphanRuns, isTicketActive, reserveTicket, watchControl } from "./runs.js";
 import { select } from "./selector/select.js";
 import { drainReviews, startSupervisor } from "./supervisor/supervisor.js";
 import { runSetup } from "./setup.js";
@@ -55,8 +55,10 @@ import { FixtureTracker } from "./tracker/fixture.js";
 import { LinearTracker } from "./tracker/linear.js";
 import type { Tracker, TrackerUser } from "./tracker/tracker.js";
 import { getSecret, hydrateVaultRedactions, VAULT_SPECS, vaultVersion } from "./vault.js";
-import { watchAll } from "./watcher.js";
+import { watchAll, watchMerges } from "./watcher.js";
 import { activeWorktreeTickets, safeRepoKey } from "./worktree.js";
+
+const MERGE_CHECK_MS = 30_000;
 
 interface Args {
   command: string;
@@ -144,7 +146,7 @@ async function pickAndRun(ctx: Context): Promise<Promise<void>> {
   );
   log("select", { picked: picked.map((d) => d.ticket.identifier), seen: decisions.length });
   const limit = Math.max(1, ctx.rules.limits.maxConcurrentRuns);
-  const available = Math.max(0, limit - activeRuns() - reservedNotStarted());
+  const available = Math.max(0, limit - busySlots());
   const immediate = picked.slice(0, available);
   const overflow = picked.slice(available);
   for (const d of overflow) {
@@ -161,9 +163,13 @@ async function pickAndRun(ctx: Context): Promise<Promise<void>> {
   return Promise.all(runs).then(() => undefined);
 }
 
+function missingKeys(): string[] {
+  return ["LINEAR_API_KEY", "GITHUB_TOKEN"].filter((k) => !getSecret(k));
+}
+
 async function pass(ctx: Context, manual = false, starter?: ManualStart, background = false): Promise<void> {
   if (halted()) return;
-  const missing = ["LINEAR_API_KEY", "GITHUB_TOKEN"].filter((k) => !getSecret(k));
+  const missing = missingKeys();
   if (missing.length > 0) throw new Error(`Missing keys: ${missing.join(", ")}. Run ${setupCommand(process.env)}, or save them on the dashboard under Settings, Keys & Vault.`);
   trimLogsDaily(ctx.rules.limits.keepLogsDays);
   await ctx.git.pruneWorktrees(activeWorktreeTickets()).catch((err: unknown) => log("worktree.prune_error", { error: errorMessage(err) }));
@@ -184,7 +190,7 @@ async function pass(ctx: Context, manual = false, starter?: ManualStart, backgro
   if (halted()) return;
   await watchAll(ctx);
   const repoFor = (key: string) => ctx.config.repos.find((r) => safeRepoKey(r.github) === key) ?? {};
-  await shareIdleDeps(() => halted() || activeRuns() + reservedNotStarted() > 0, repoFor).catch((err: unknown) => log("deps.share_error", { error: errorMessage(err) }));
+  await shareIdleDeps(() => halted() || busySlots() > 0, repoFor).catch((err: unknown) => log("deps.share_error", { error: errorMessage(err) }));
 }
 
 function liveContext(args: Args, allowMissing = false): Context {
@@ -322,6 +328,7 @@ async function dashboard(manual?: ManualStart, current?: () => Context, schedule
   const setup = setupControl(current, scheduler);
   const url = await startDashboard({ ...opts, setup, openCode: oneTime?.openCode, resolveToken: resolveDashboardToken, guidelinesDir: editableDir(), manual, archAnalyzer, ticketTracker, scheduler, chat, comms, myTickets, questionChoices });
   printDashboard(url, oneTime?.code);
+  chat?.resumePending();
 }
 
 let lastVaultVersion = -1;
@@ -357,6 +364,21 @@ async function checkedPass(ctx: Context, manual: boolean, starter?: ManualStart)
 async function checkedWatch(ctx: Context): Promise<void> {
   if (halted()) return;
   await watchAll({ ...ctx, runId: randomUUID().slice(0, 8) }).catch((err: unknown) => log("watcher.poll_error", { error: errorMessage(err) }));
+}
+
+async function watchMergesForever(current: () => Context): Promise<never> {
+  let lastError = "";
+  for (;;) {
+    await sleep(MERGE_CHECK_MS);
+    try {
+      if (missingKeys().length === 0) await watchMerges({ ...current(), runId: randomUUID().slice(0, 8) });
+      lastError = "";
+    } catch (err) {
+      const error = errorMessage(err);
+      if (error !== lastError) log("watcher.merge_check_error", { error });
+      lastError = error;
+    }
+  }
 }
 
 function effectiveSchedule(ctx: Context, args: Args): { manual: boolean; intervalMinutes: number; watchPollSeconds: number; activeHours: string | null } {
@@ -427,6 +449,7 @@ async function daemon(args: Args): Promise<never> {
   const manual = args.dashboard ? manualStart(current) : undefined;
   if (args.dashboard) await dashboard(manual, current, scheduler);
   if (manual?.drain) void manual.drain();
+  void watchMergesForever(current);
   if (effectiveSchedule(current(), args).manual) log("daemon.manual", { note: "no auto pick, start runs from the dashboard" });
 
   for (;;) {
@@ -442,6 +465,7 @@ async function daemon(args: Args): Promise<never> {
       activeHours: eff.activeHours,
       outsideActiveHours: !withinHours,
       runningPass: true,
+      checkingPrs: false,
     });
     await checkedPass(activeCtx, effectiveManual, manual);
     if (manual?.drain) void manual.drain();
@@ -468,12 +492,15 @@ async function daemon(args: Args): Promise<never> {
         activeHours: loopEff.activeHours,
         outsideActiveHours: !isWithinActiveHours(loopEff.activeHours),
         runningPass: false,
+        checkingPrs: false,
       });
       wake = new AbortController();
       const completed = await interruptibleSleep(waitMs, wake.signal);
       wake = null;
       if (!completed) continue;
-      if (Date.now() < nextAtMs) await checkedWatch(current());
+      if (Date.now() >= nextAtMs) continue;
+      saveSchedule(new Date(nextAtMs), loopEff.manual, { checkingPrs: true });
+      await checkedWatch(current());
     }
   }
 }

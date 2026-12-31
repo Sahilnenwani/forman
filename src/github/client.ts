@@ -1,6 +1,7 @@
 import { isReplayBypassActive, outboundModeFor, recordCommunication } from "../comms-store.js";
 import { fetchWithRetry, HttpStatusError, requestJson } from "../http.js";
 import { redact } from "../log.js";
+import { isMarkedReply } from "../markers.js";
 
 const API = "https://api.github.com";
 
@@ -62,6 +63,19 @@ interface PullStateData {
   repository: { pullRequest: { id: string; state: string; isDraft: boolean; mergeStateStatus: string; reviewDecision: string | null; latestReviews: { nodes: { state: string; author: { login: string } | null }[] } } };
 }
 
+export interface PullRef {
+  url: string;
+  repo: string;
+  number: number;
+}
+
+function pullStatesQuery(count: number): string {
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  const variables = indexes.map((i) => `$owner${i}:String!,$name${i}:String!,$number${i}:Int!`).join(",");
+  const fields = indexes.map((i) => `p${i}:repository(owner:$owner${i},name:$name${i}){pullRequest(number:$number${i}){state}}`).join(" ");
+  return `query(${variables}){${fields}}`;
+}
+
 export interface CommitStatus {
   context: string;
   state: string;
@@ -91,6 +105,7 @@ export interface Thread {
   lastBody: string;
   lastAt: string;
   lastIsBot: boolean;
+  answered?: boolean;
 }
 
 interface RawPull {
@@ -111,6 +126,8 @@ interface ThreadComment {
   url: string;
   createdAt: string;
 }
+
+const RECENT_COMMENTS = 20;
 
 interface ThreadsData {
   repository: {
@@ -138,7 +155,7 @@ query Threads($owner: String!, $name: String!, $number: Int!) {
           isResolved
           isOutdated
           first: comments(first: 1) { nodes { author { login __typename } body path line url createdAt } }
-          last: comments(last: 1) { nodes { author { login __typename } body path line url createdAt } }
+          last: comments(last: ${RECENT_COMMENTS}) { nodes { author { login __typename } body path line url createdAt } }
         }
       }
     }
@@ -291,7 +308,9 @@ function toPull(raw: RawPull): Pull {
   };
 }
 
-function toThread(id: string, isOutdated: boolean, first: ThreadComment, last: ThreadComment): Thread {
+export function toThread(id: string, isOutdated: boolean, first: ThreadComment, recent: ThreadComment[]): Thread {
+  const others = recent.filter((c) => !isMarkedReply(c.body));
+  const last = others.at(-1) ?? first;
   return {
     id,
     isOutdated,
@@ -306,6 +325,7 @@ function toThread(id: string, isOutdated: boolean, first: ThreadComment, last: T
     lastBody: last.body,
     lastAt: last.createdAt,
     lastIsBot: last.author?.__typename === "Bot",
+    ...(others.length < recent.length ? { answered: true } : {}),
   };
 }
 
@@ -537,6 +557,11 @@ export class GitHub {
     return pull;
   }
 
+  async updatePullBody(repo: string, number: number, body: string): Promise<void> {
+    await this.rest(`/repos/${repo}/pulls/${number}`, { method: "PATCH", body: redact(JSON.stringify({ body })) });
+    recordCommunication({ platform: "github", action: "pr_updated", target: `${repo}#${number}`, body });
+  }
+
   async reviews(repo: string, number: number): Promise<Review[]> {
     const raw = await this.paginate<{ id?: number; user: { login: string; type?: string } | null; commit_id: string; state?: string; body?: string | null; submitted_at?: string | null; html_url?: string }>(`/repos/${repo}/pulls/${number}/reviews`);
     return raw.map((r) => ({
@@ -606,6 +631,16 @@ export class GitHub {
         category: "githubPrComment",
       });
     }
+  }
+
+  async recentAuthors(repo: string): Promise<string[]> {
+    const raw = await this.rest<{ author: { type?: string } | null; commit: { author: { name: string } | null } }[]>(`/repos/${repo}/commits?per_page=50`);
+    const commits = new Map<string, number>();
+    for (const c of raw) {
+      const name = c.commit.author?.name.trim();
+      if (name && c.author?.type !== "Bot") commits.set(name, (commits.get(name) ?? 0) + 1);
+    }
+    return [...commits].sort((a, b) => b[1] - a[1]).map(([name]) => name);
   }
 
   async commitDate(repo: string, sha: string): Promise<Date> {
@@ -682,13 +717,29 @@ export class GitHub {
     return { id: pr.id, state: pr.state, draft: pr.isDraft, mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision ?? "", changesBy };
   }
 
+  async pullStates(pulls: PullRef[]): Promise<Map<string, string>> {
+    const states = new Map<string, string>();
+    if (pulls.length === 0) return states;
+    const variables: Record<string, unknown> = {};
+    pulls.forEach((pull, i) => {
+      const [owner, name] = pull.repo.split("/");
+      Object.assign(variables, { [`owner${i}`]: owner, [`name${i}`]: name, [`number${i}`]: pull.number });
+    });
+    const data = await this.graphqlRaw<Record<string, { pullRequest: { state: string } | null } | null>>(pullStatesQuery(pulls.length), variables);
+    pulls.forEach((pull, i) => {
+      const state = data[`p${i}`]?.pullRequest?.state;
+      if (state) states.set(pull.url, state);
+    });
+    return states;
+  }
+
   async unresolvedThreads(repo: string, number: number): Promise<Thread[]> {
     const data = await this.graphql<ThreadsData>(THREADS_QUERY, repo, number);
     const out: Thread[] = [];
     for (const t of data.repository.pullRequest.reviewThreads.nodes) {
       const first = t.first.nodes[0];
       if (t.isResolved || !first) continue;
-      out.push(toThread(t.id, t.isOutdated === true, first, t.last.nodes[0] ?? first));
+      out.push(toThread(t.id, t.isOutdated === true, first, t.last.nodes));
     }
     return out;
   }

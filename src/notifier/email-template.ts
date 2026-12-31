@@ -49,6 +49,14 @@ const KIND_STYLES: Record<NoticeKind, KindStyle> = {
     border: "#f0abfc",
     ctaLabel: "Answer in Foreman",
   },
+  stuck: {
+    tag: "Needs You",
+    label: "Stopped, needs your decision on the pull request",
+    accent: "#a21caf",
+    softBg: "#fdf4ff",
+    border: "#f0abfc",
+    ctaLabel: "Open Pull Request",
+  },
   "fix-cap-reached": {
     tag: "Action Needed",
     label: "Update round limit reached",

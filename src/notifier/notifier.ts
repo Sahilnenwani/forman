@@ -1,4 +1,4 @@
-export type NoticeKind = "opened" | "ready" | "fix-cap-reached" | "cost-cap-reached" | "no-review" | "left-open" | "failed" | "halted" | "question";
+export type NoticeKind = "opened" | "ready" | "fix-cap-reached" | "cost-cap-reached" | "no-review" | "left-open" | "failed" | "halted" | "question" | "stuck";
 
 export interface Notice {
   kind: NoticeKind;
@@ -24,6 +24,7 @@ const HEADLINES: Record<NoticeKind, string> = {
   failed: "Could not complete this ticket automatically",
   halted: "Worker paused automatically, needs attention",
   question: "Needs an answer before continuing",
+  stuck: "Stopped, needs your decision on the pull request",
 };
 
 export function headline(notice: Notice): string {

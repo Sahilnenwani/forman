@@ -31,7 +31,27 @@ export const neededServiceSchema = z.object({
   comment: z.string().trim().max(4000).default(""),
 });
 
-export type NeededService = z.infer<typeof neededServiceSchema>;
+const repoMoveSchema = z.object({
+  repos: z.array(z.string().trim().min(1)).min(1),
+  small: z.boolean().default(false),
+  yours: z.boolean().default(false),
+});
+
+export const savedServiceSchema = neededServiceSchema.extend({ move: repoMoveSchema.optional() });
+
+export type NeededService = z.infer<typeof savedServiceSchema>;
+
+const switchNoteSchema = z.object({
+  small: z.boolean().default(false),
+  comment: z.string().trim().max(4000).default(""),
+});
+
+export type SwitchNote = z.infer<typeof switchNoteSchema>;
+
+const switchTo = {
+  targetRepos: z.array(z.string().trim().min(1)).default([]),
+  switchNote: switchNoteSchema.nullable().default(null).catch(null),
+};
 
 export const questionSchema = z.object({
   kind: z.enum(["clarify", "approval"]),
@@ -49,7 +69,7 @@ export const ticketResultSchema = z.object({
   ...notes,
   blockedReason: z.string().nullable().default(null),
   notNeededReason: z.string().nullable().default(null),
-  targetRepos: z.array(z.string().trim().min(1)).default([]),
+  ...switchTo,
   summary: z.string().default(""),
   scope: z.string().nullable().default(null),
   why: z.string().default(""),
@@ -86,7 +106,7 @@ export const planResultSchema = z.object({
   question: questionSchema.nullable().default(null),
   blockedReason: z.string().nullable().default(null),
   notNeededReason: z.string().nullable().default(null),
-  targetRepos: z.array(z.string().trim().min(1)).default([]),
+  ...switchTo,
   historyFindings: z.string().default(""),
   understanding: z.string().default(""),
   rootCause: z.string().default(""),
@@ -137,7 +157,7 @@ export type TicketResult = z.infer<typeof ticketResultSchema>;
 export type FixResult = z.infer<typeof fixResultSchema>;
 export type PlanResult = z.infer<typeof planResultSchema>;
 export type FinalReviewResult = z.infer<typeof finalReviewSchema>;
-export type AgentQuestion = z.infer<typeof questionSchema>;
+export type AgentQuestion = Omit<z.infer<typeof questionSchema>, "service"> & { service: NeededService | null };
 
 export function readResult<S extends z.ZodTypeAny>(path: string, schema: S): z.output<S> {
   let raw: string;

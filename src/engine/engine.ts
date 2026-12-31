@@ -29,6 +29,7 @@ export interface EngineTask {
 export interface EngineResult {
   costUsd: number;
   output: string;
+  model?: string;
 }
 
 export interface Engine {
@@ -36,8 +37,8 @@ export interface Engine {
   run(task: EngineTask): Promise<EngineResult>;
 }
 
-export function engineError(message: string, costUsd: number): Error {
-  return Object.assign(new Error(message), { costUsd });
+export function engineError(message: string, costUsd: number, model?: string): Error {
+  return Object.assign(new Error(message), { costUsd, model });
 }
 
 export function createEngine(rules: Rules): Engine {

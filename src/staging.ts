@@ -705,7 +705,7 @@ export async function runStagingVerification(ctx: Context, opts: StagingRunOpts)
 }
 
 export function formatStagingPrSection(check: StagingCheckRecord): string {
-  if (check.status === "skipped") return "";
+  if (check.status === "skipped" && !check.details.stopped) return "";
   const lines = [`## Staging verification`, `- Status: **${check.status}** (\`${check.targetUrl}\`)`, `- Summary: ${check.summary}`];
   for (const c of check.details.checks.slice(0, 6)) {
     lines.push(`- [${c.status === "passed" ? "x" : " "}] ${c.name}${c.detail ? `: ${c.detail}` : ""}`);

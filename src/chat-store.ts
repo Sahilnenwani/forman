@@ -3,6 +3,7 @@ import { redact } from "./log.js";
 
 export type ChatRole = "user" | "assistant";
 export type ChatMode = "ask" | "rework" | "staging";
+export type ChatPending = "queued" | "working";
 
 export interface ChatMessageMeta {
   model?: string;
@@ -14,6 +15,7 @@ export interface ChatMessageMeta {
   targetUrl?: string;
   screenshots?: Array<{ file: string; caption: string }>;
   error?: string;
+  pending?: ChatPending;
 }
 
 export interface ChatMessage {
@@ -84,6 +86,21 @@ export function listChatMessages(ticket: string): ChatMessage[] {
     .prepare("select * from chat_messages where ticket = ? order by id asc limit 200")
     .all(ticket.toUpperCase()) as unknown as ChatRow[];
   return rows.map(toMessage);
+}
+
+export function setChatPending(id: number, pending: ChatPending | null): void {
+  const row = db().prepare("select meta_json from chat_messages where id = ?").get(id) as unknown as Pick<ChatRow, "meta_json"> | undefined;
+  if (!row) return;
+  const { pending: _before, ...meta } = parseMeta(row.meta_json);
+  const next: ChatMessageMeta = pending ? { ...meta, pending } : meta;
+  db().prepare("update chat_messages set meta_json = ? where id = ?").run(JSON.stringify(next), id);
+}
+
+export function pendingChatMessages(): ChatMessage[] {
+  const rows = db()
+    .prepare("select * from chat_messages where role = 'user' and meta_json like '%\"pending\"%' order by id asc")
+    .all() as unknown as ChatRow[];
+  return rows.map(toMessage).filter((m) => m.meta.pending !== undefined);
 }
 
 export function chatCountByTicket(): Record<string, number> {

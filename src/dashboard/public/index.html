@@ -394,7 +394,12 @@
                 </div>
                 <div id="chat-busy" class="chat-busy" hidden>
                   <span class="chat-spinner" aria-hidden="true"></span>
-                  <span id="chat-busy-text">Agent is working...</span>
+                  <div class="chat-busy-body">
+                    <strong id="chat-busy-text" role="status"></strong>
+                    <span id="chat-busy-sub" class="chat-busy-sub"></span>
+                  </div>
+                  <button type="button" id="chat-follow" class="ghost small">Follow in Timeline</button>
+                  <button type="button" id="chat-cancel" class="ghost small" hidden>Cancel</button>
                 </div>
                 <div id="chat-composer" class="chat-composer mode-ask">
                   <div class="chat-composer-top">
@@ -1697,7 +1702,7 @@
         <textarea id="start-notes" class="start-notes" rows="2" placeholder="Tell Foreman what you want it to check or do, edge cases to watch, or whether to verify if work is still needed..."></textarea>
       </div>
       <div id="start-filters" class="start-filters" hidden>
-        <input id="start-search" class="start-search" type="search" placeholder="Search by id, title, or label" aria-label="Search tickets" autocomplete="off">
+        <input id="start-search" class="start-search" type="search" placeholder="Search any ticket by ID or words" aria-label="Search tickets" autocomplete="off">
         <select id="start-by-status" class="start-filter" aria-label="Filter by status"></select>
         <select id="start-by-label" class="start-filter" aria-label="Filter by label"></select>
         <select id="start-by-estimate" class="start-filter" aria-label="Filter by estimate"></select>

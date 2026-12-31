@@ -49,6 +49,11 @@ export interface Workspace {
   persistent?: boolean;
 }
 
+export interface BranchCommit {
+  sha: string;
+  subject: string;
+}
+
 export interface Mark {
   ws: Workspace;
   sha: string;
@@ -427,6 +432,23 @@ export class Git {
 
   async tree(ws: Workspace): Promise<string> {
     return (await this.run(ws.repoDir, ["rev-parse", "HEAD^{tree}"])).trim();
+  }
+
+  async mergeBase(ws: Workspace, base: string): Promise<string> {
+    return (await this.run(ws.repoDir, ["merge-base", `refs/remotes/origin/${base}`, "HEAD"])).trim();
+  }
+
+  async branchCommits(ws: Workspace, since: string): Promise<BranchCommit[]> {
+    const out = await this.run(ws.repoDir, ["log", "--first-parent", "--no-merges", "--format=%H %s", `${since}..HEAD`]);
+    return out
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => ({ sha: line.slice(0, line.indexOf(" ")), subject: line.slice(line.indexOf(" ") + 1) }));
+  }
+
+  async blameLine(ws: Workspace, path: string, line: number): Promise<string> {
+    const out = await this.run(ws.repoDir, ["blame", "-l", "-s", "-L", `${line},${line}`, "HEAD", "--", path]);
+    return (out.split(" ")[0] ?? "").replace(/^\^/, "");
   }
 
   async squashSince(ws: Workspace, sha: string, message: string): Promise<boolean> {

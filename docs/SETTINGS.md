@@ -12,7 +12,7 @@ Setup fills in the main settings. To change the rest, edit the files. `worker.co
 | `privatePackages` | Per repo: `true` gives that repo's install step the GitHub token, for private packages |
 | `staging` | Per repo: test the change in a real browser. See below |
 | `excludedRepos` | Repos never to work in, each with a `reason` |
-| `myTicketRepos` | Repos the **My tickets** page treats as Foreman's. Empty means all in `repos` |
+| `myTicketRepos` | Your own repos. A run asks before it moves to any other repo, and **My tickets** suggests handing those over. Empty means all in `repos` |
 
 For `staging`:
 

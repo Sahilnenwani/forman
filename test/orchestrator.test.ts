@@ -17,7 +17,7 @@ import {
   triageTicket,
 } from "../src/orchestrator.js";
 import { finalReviewSchema, planResultSchema } from "../src/result.js";
-import { architectFixPrompt, finalReviewPrompt, fixPlanPrompt, fixPrompt, planPrompt } from "../src/prompts.js";
+import { architectFixPrompt, finalReviewPrompt, fixPlanPrompt, planPrompt } from "../src/prompts.js";
 import { readModelSettings, saveModelSettings } from "../src/rules-file.js";
 import { modelArgs } from "../src/supervisor/ask.js";
 import type { Ticket } from "../src/types.js";
@@ -265,19 +265,19 @@ describe("orchestrator triage and routing", () => {
     const multiConflict: NewWork = { threads: [], comments: [], failed: [], conflictBase: "dev", conflictFiles: ["a.ts", "b.ts", "c.ts"] };
     const complexFix = routeFixWork(multiConflict, 1, rules);
     expect(complexFix.usePlan).toBe(true);
-    expect(complexFix.plan).toMatchObject({ model: "fable", effort: "xhigh" });
+    expect(complexFix.plan).toMatchObject({ model: "opus" });
     expect(complexFix.execute).toMatchObject({ model: "sonnet", effort: "high" });
 
     const round3Audit = routeFixWork(fiveCommentsWork, 3, rules, 0);
     expect(round3Audit.usePlan).toBe(true);
     expect(round3Audit.approachAudit).toBe(true);
-    expect(round3Audit.plan).toMatchObject({ model: "fable", effort: "xhigh" });
+    expect(round3Audit.plan).toMatchObject({ model: "opus" });
     expect(round3Audit.execute).toMatchObject({ model: "sonnet", effort: "high" });
 
     const round3AfterTwoFailures = routeFixWork(fiveCommentsWork, 3, rules, 2);
     expect(round3AfterTwoFailures.usePlan).toBe(true);
     expect(round3AfterTwoFailures.approachAudit).toBe(true);
-    expect(round3AfterTwoFailures.plan).toMatchObject({ model: "fable", effort: "xhigh" });
+    expect(round3AfterTwoFailures.plan).toMatchObject({ model: "opus" });
     expect(round3AfterTwoFailures.execute).toMatchObject({ model: "opus", effort: "high" });
 
     const auditPrompt = fixPlanPrompt("ENG-3111", fiveCommentsWork, "/tmp/plan.json", 3, {
@@ -293,22 +293,7 @@ describe("orchestrator triage and routing", () => {
     expect(auditPrompt).toContain("<prior_rounds count=\"2\">");
     expect(auditPrompt).toContain("git diff origin/dev...HEAD");
 
-    const redesignPlan = planResultSchema.parse({
-      status: "ready",
-      understanding: "Stacked prompt clauses caused contradictory rules",
-      rootCause: "Symptom patching on prompts/current.json",
-      approachCheck: "Replace stacked exceptions with one concise invariant",
-      approachVerdict: "redesign",
-      approachAuditReason: "3 rounds piled contradictory clauses on the same line",
-    });
-    const execPrompt = fixPrompt("ENG-3111", fiveCommentsWork, "/tmp/result.json", 3, redesignPlan, {
-      baseBranch: "dev",
-      ticketTitle: "Paracetamol 1 g four times a day flagged too high",
-      priorRounds: ["Round 1 (pushed): Updated prompt wording"],
-      approachAudit: true,
-    });
-    expect(execPrompt).toContain("Approach audit verdict: REDESIGN");
-    expect(execPrompt).toContain("Do NOT bolt another band-aid");
+    expect(auditPrompt).toContain("builds the ticket again from origin/dev");
   });
 
   it("restricts planning tools to read-only inspection plus Write and optional web research", () => {

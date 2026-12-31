@@ -349,11 +349,10 @@ export function routeFixWork(work: NewWork, round: number, rules: Rules, failedR
     reason = hasConflict ? `merge conflict with ${work.conflictBase}` : `${work.failed.length} failed CI check${work.failed.length === 1 ? "" : "s"}`;
   }
 
-  const planModel = complexity === "complex" ? orch.complexModel : orch.planModel;
   const plan: PhaseChoice | null = usePlan
     ? {
-        model: planModel,
-        fallbackModel: fallbackFor(planModel, configuredFallback),
+        model: orch.planModel,
+        fallbackModel: fallbackFor(orch.planModel, configuredFallback),
         effort: resolvePhaseEffort(slotEffort(rules, planSlot(complexity)), "plan", complexity),
       }
     : null;

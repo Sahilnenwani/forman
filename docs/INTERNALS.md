@@ -11,8 +11,8 @@ Every rule, limit and file, for people changing Foreman or chasing an odd run. F
 5. Verify: runs the repo's `verify` commands from `worker.config.yml`. If any fail, the agent gets a fresh run with the failing output, up to `verifyRetries` times and within `costCapUsd`. Then push, PR, and the ticket moves to `statuses.done`. If checks still fail, the PR opens as a draft with the failures listed. The PR body has a "Checks" section, which says when nothing was verified.
 6. Question: when the ticket is unclear, or a step needs sign off, the agent asks instead of guessing. See "Questions and approvals".
 7. Blocked, failed or stopped: the required labels are removed, the ticket goes back to the first entry in `pick.statuses`, and you are notified. A blocked or failed run also leaves a comment asking a person to take over.
-8. Watcher: between passes, each open Foreman PR is checked every `watch.pollSeconds`. It waits for CI and for a review bot in `review.botLogins` to look at the latest commit, up to `reviewWaitHours`. Open findings, failed checks or a merge conflict start a fix round, limited by `fixRounds`, `conflictRounds` and `costCapUsd`. A fix that fails the repo's `verify` commands is not pushed, and the round comment says so. With nothing open, you are told the PR is ready.
-9. Recovery: at the start of each pass, tickets in `statuses.working` that have a claim and still carry the required labels are checked. If the Foreman PR exists, the ticket moves to `statuses.done`. If the heartbeat is older than `leaseMinutes`, the claim is released and the ticket goes back. After `maxAttempts` claims, the required labels are removed and a person is asked to take over. A retry reuses the earlier branch name when that branch is not on GitHub. It does not force push.
+8. Watcher: between passes, each open Foreman PR is checked every `watch.pollSeconds`. It waits for CI and for a review bot in `review.botLogins` to look at the latest commit, up to `reviewWaitHours`. Open findings, failed checks or a merge conflict start a fix round, limited by `fixRounds`, `conflictRounds` and `costCapUsd`. A fix that fails the repo's `verify` commands is not pushed, and the round comment says so. With nothing open, the ready check runs (see [Before a PR is called ready](#before-a-pr-is-called-ready)) and then you are told the PR is ready. A separate check asks GitHub every 30 seconds which open PRs were merged or closed, in one request, so a merge is picked up even while a fix round is running.
+9. Recovery: at the start of each pass, tickets in `statuses.working` that have a claim and still carry the required labels are checked. If the Foreman PR exists, the ticket moves to `statuses.done`. If the heartbeat is older than `leaseMinutes`, the claim is released and the ticket goes back. After `maxAttempts` claims, the required labels are removed and a person is asked to take over. A retry reuses the earlier branch name when that branch is not on GitHub. It does not force push. When fixes keep failing, Foreman builds the ticket again: see [Starting over](#starting-over).
 
 PR markers, round comments and questions live in Linear and GitHub. Claims, run history, the journal and dashboard answers not yet posted live in the local database, so keep the state folder. If it is lost, a ticket can stay in the working status until you run `npm run reclaim -- ENG-123`.
 
@@ -26,6 +26,39 @@ Runs only with the Claude Code engine and the orchestrator on (`orchestrator.fin
 4. If a serious point is still open, the PR stays a draft until a person marks it ready. Other points are only listed.
 5. A review that crashed, or was skipped because the run was near `costCapUsd`, is recorded as such and never counts as a pass. If code changed after the review, the PR says so.
 6. The result is on the PR and in the run's Overview tab.
+
+## Before a PR is called ready
+
+Bots only comment on what they notice, so Foreman reads the whole change once more itself. Code is in `src/ready-check.ts`. It needs the final review to be on. It runs when any of these is true:
+
+1. The first final review did not finish, or code changed after it.
+2. A fix round pushed code since Foreman last read the whole change.
+3. A review bot left a remark marked optional, such as "Suggestion (not blocking)". An optional remark never starts a fix round by itself. The reviewer checks it against the code and only a real problem gets fixed.
+
+What happens next:
+
+1. Real problems are fixed and pushed. Then the PR waits for the bots again.
+2. A serious problem that is still there after the fix makes Foreman start over.
+3. A review that cannot finish is tried once more. If it fails again, Foreman asks a person instead of calling the PR ready.
+4. There are at most two of these reviews per version. If code changes after the second one, the ready note says to read that update by hand.
+
+## Starting over
+
+Foreman builds the ticket again from the base branch when more patches would not help. Code is in `src/restart.ts`. The reasons:
+
+1. Fix rounds keep breaking the same file: for the second time, a review finds a bug in lines that an earlier fix round wrote there. This is read from git, not guessed.
+2. The approach check of a fix round says the design is wrong.
+3. The full review still finds a serious problem after its own fix.
+4. The supervisor stops a run because it goes in circles or is on the wrong path. That run starts again once from a clean copy. A run stopped for breaking a hard rule, or by you, is never started over.
+
+The new version starts from a fresh plan that includes what went wrong. It lands as a new commit on the same branch, so the old commits stay in the history and nothing is force pushed. The PR gets a new description and a comment that says why.
+
+Limits:
+
+1. Once per PR. If the second version fails in the same way, Foreman stops and asks on the PR. It goes on after you reply there.
+2. The new version gets its own `fixRounds` and `costCapUsd`. The daily limits still count everything.
+3. If someone else pushed to the branch, Foreman asks first and changes nothing.
+4. If the approach check cannot finish, Foreman does not patch without it. It asks.
 
 ## CI that also fails on the base branch
 
@@ -58,6 +91,7 @@ When a check fails on a PR, the watcher looks at the same check on the base bran
 3. Answer it either way:
    1. Reply in a comment on the ticket. The first comment from a workspace member that is not from Foreman counts as the answer. Comments with no member behind them, such as synced threads, are ignored.
    2. Or answer on the dashboard under "Needs you". Approval questions get Approve and Reject. Foreman posts that answer to Linear on its next pass. When the work belongs in another service, "Assign to someone" assigns the ticket and posts your comment, and Foreman stops there. "Foreman takes it up" adds the repo to the run and starts again.
+   3. When the whole fix belongs in another repo, approving (or replying on Linear) moves the run there instead. "Reply only" on the dashboard keeps it in the current repo. A reply never opens a repo that is not set up; pick that one on the dashboard.
 4. The ticket is skipped until there is an answer. On the next pass after the answer, the agent starts again with every earlier question and answer in its prompt.
 5. A Reject is a hard rule for the agent. A plain Linear reply to an approval question counts as an answer, not as an approval.
 6. `limits.maxQuestionRounds` (3) caps the rounds per ticket. After that, the next question hands the ticket back to a human, the same way a blocked run does.
@@ -97,10 +131,11 @@ When a check fails on a PR, the watcher looks at the same check on the base bran
 
 A watcher in the daemon checks live runs every `supervisor.checkSeconds` (20).
 
-1. `supervisor.mode`: `stop` (default) stops a run that breaks a hard rule or keeps repeating itself. `watch` only flags. `off` turns it off. It reacts after a step, not before it.
-2. Code checks: the same call repeated (`repeatWarn` 3, `repeatStop` 5), going round the same steps (`cycleRepeats` 3), and many calls with no file change (`callsWithoutEdit` 40).
-3. `judge`: a small model (`haiku`) reads recent steps. In `stop` mode it can stop a run when it is confident enough (`minConfidence` 0.9). Caps: `maxPerRun` 20, `maxPerDay` 250.
-4. `review`: after a run ends, a model (`sonnet`) reads it and writes a verdict, problems and up to 3 lessons. Caps: `maxPerDay` 20, `budgetUsd` 0.5 per review.
+1. `supervisor.mode`: `stop` (default) stops a run that breaks a hard rule or keeps repeating itself. One that repeats itself or is on the wrong path is started again once (see [Starting over](#starting-over)). `watch` only flags. `off` turns it off. It reacts after a step, not before it.
+2. A stop during the staging test before a PR ends only that test. The finished work is kept, the tester's files are removed, and the PR says it was not checked on staging. A stop from the dashboard still ends the run.
+3. Code checks: the same call repeated (`repeatWarn` 3, `repeatStop` 5), going round the same steps (`cycleRepeats` 3), and many calls with no file change (`callsWithoutEdit` 40).
+4. `judge`: a small model (`haiku`) reads recent steps. In `stop` mode it can stop a run when it is confident enough (`minConfidence` 0.9). Caps: `maxPerRun` 20, `maxPerDay` 250.
+5. `review`: after a run ends, a model (`sonnet`) reads it and writes a verdict, problems and up to 3 lessons. Caps: `maxPerDay` 20, `budgetUsd` 0.5 per review.
 
 Findings show on the run page with **Valid** and **False alarm** buttons. New lessons wait under **Needs you** and on the **Analyzer** page. **Use in future runs** adds a lesson to later prompts. **Dismiss** drops it. The Rules page lists lessons in use.
 
@@ -148,7 +183,7 @@ The **My tickets** page lists every open Linear ticket assigned to you, from all
 2. **Needs your answer**: answer a question or two and Foreman may be able to take it.
 3. **Yours to do**: answers alone are not enough.
 4. **Looks finished**: nothing seems left to do.
-5. **Hand over**: the change is outside your repos (`myTicketRepos`, or all of `repos` when that is empty).
+5. **Hand over**: the change is outside your repos (`myTicketRepos`, or all of `repos` when that is empty). A run also asks before it moves there.
 
 Rules:
 

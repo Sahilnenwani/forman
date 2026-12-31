@@ -21,13 +21,14 @@ import { holdWork, releaseHold } from "./holds.js";
 import { clip, errorMessage, log } from "./log.js";
 import { gaveUpLine, joinRepos, signOff } from "./markers.js";
 import { branchName, prTitle, prType } from "./naming.js";
-import { fallbackFor, mapsEffort, planToolsFor, resolveExecutorAfterPlan, reviewEffort, routeTicketWork, routeVerifyRetry, type PhaseChoice, type TicketRoute } from "./orchestrator.js";
+import { buildTicketRoute, fallbackFor, mapsEffort, planToolsFor, resolveExecutorAfterPlan, reviewEffort, routeTicketWork, routeVerifyRetry, type PhaseChoice, type TicketRoute, type TriageResult } from "./orchestrator.js";
 import { gatesSection, prBody } from "./pr-body.js";
-import { architectFixPrompt, finalReviewPrompt, planPrompt, reviewFixPrompt, reviewGapsPrompt, ticketPrompt, verifyFixPrompt, type CheckFailure, type RepoFolder, type ReviewNote, type TicketPromptExtra } from "./prompts.js";
+import { architectFixPrompt, finalReviewPrompt, planPrompt, reviewFixPrompt, reviewGapsPrompt, siblingReviewNote, ticketPrompt, verifyFixPrompt, type CheckFailure, type RepoFolder, type ReviewNote, type TicketPromptExtra } from "./prompts.js";
 import { runInstructions } from "./repo-instructions.js";
 import { recordOptIn } from "./approvals.js";
 import { addJournal, JOURNAL_FILE, journalForTicket, JournalTail, journalFromResult } from "./journal.js";
-import { askQuestion, questionThreads } from "./questions.js";
+import { agreedRepos, askQuestion, questionThreads } from "./questions.js";
+import { isListed, othersRepos, switchQuestion, switchTargets } from "./repo-switch.js";
 import { createEngine } from "./engine/engine.js";
 import { createReviewer } from "./engine/reviewer.js";
 import { composeRunGuidelines, repoNameFor } from "./guidelines.js";
@@ -35,10 +36,10 @@ import { rulesForTicket } from "./rules-file.js";
 import { mapGuidelines, prepareMaps, type MapTarget } from "./repo-map.js";
 import { recordModelPhase } from "./model-phases.js";
 import { addRunCost, currentRun, noteRunTask } from "./run-context.js";
-import { checkpoint, failure, guardrailBlock, loadRuns, StopError, updateRunRepo, withRun, type RunOutcome } from "./runs.js";
-import { finalReviewSchema, planResultSchema, readResult, ticketResultSchema, type AgentQuestion, type FinalReviewResult, type PlanResult, type TicketResult } from "./result.js";
+import { checkpoint, failure, guardrailBlock, loadRuns, StopError, takeRestart, takeStoppedCheck, updateRunRepo, withRun, type RunOutcome } from "./runs.js";
+import { finalReviewSchema, planResultSchema, readResult, ticketResultSchema, type AgentQuestion, type FinalReviewResult, type FixResult, type PlanResult, type SwitchNote, type TicketResult } from "./result.js";
 import { formatStagingPrSection, runStagingVerification } from "./staging.js";
-import type { StagingCheckRecord } from "./staging-store.js";
+import { finishStagingCheck, type StagingCheckRecord } from "./staging-store.js";
 import { saveTicketInfo } from "./ticket-info.js";
 import { trustedPulls } from "./trust.js";
 import type { Ticket } from "./types.js";
@@ -150,6 +151,11 @@ export function costOf(err: unknown): number {
   return typeof cost === "number" ? cost : 0;
 }
 
+function modelOf(err: unknown): string | undefined {
+  const model = (err as { model?: unknown }).model;
+  return typeof model === "string" ? model : undefined;
+}
+
 export interface EngineTaskOverride {
   model?: string | null;
   fallbackModel?: string | null;
@@ -179,7 +185,7 @@ async function agentRun(ctx: Context, wss: Workspace[], prompt: string, budgetUs
       recordModelPhase({
         repo: reposLabel,
         phase: phaseLabel,
-        model: modelLabel,
+        model: modelOf(err) ?? modelLabel,
         effort: effortLabel,
         costUsd: costOf(err),
         summary: `failed: ${clip(errorMessage(err), 160)}`,
@@ -192,7 +198,7 @@ async function agentRun(ctx: Context, wss: Workspace[], prompt: string, budgetUs
   recordModelPhase({
     repo: reposLabel,
     phase: phaseLabel,
-    model: modelLabel,
+    model: run.model ?? modelLabel,
     effort: effortLabel,
     costUsd: run.costUsd,
     summary: "completed",
@@ -200,6 +206,29 @@ async function agentRun(ctx: Context, wss: Workspace[], prompt: string, budgetUs
   addRunCost(run.costUsd);
   checkpoint(run.costUsd);
   return run;
+}
+
+const OUT_OF_BUDGET = /error_max_budget_usd/;
+
+function cheaperModel(err: unknown, override: EngineTaskOverride): string | null {
+  const next = override.fallbackModel;
+  if (!next || next === override.model) return null;
+  return OUT_OF_BUDGET.test(errorMessage(err)) ? next : null;
+}
+
+export async function thinkRun(ctx: Context, wss: Workspace[], prompt: string, budgetUsd: number, override: EngineTaskOverride): Promise<EngineResult> {
+  try {
+    return await agentRun(ctx, wss, prompt, budgetUsd, override);
+  } catch (err) {
+    const model = cheaperModel(err, override);
+    if (model === null) throw err;
+    const spentUsd = costOf(err);
+    log("orchestrator.budget_retry", { phase: override.phase, from: override.model, to: model, spentUsd });
+    const retry = await agentRun(ctx, wss, prompt, budgetUsd, { ...override, model, fallbackModel: null }).catch((again: Error) => {
+      throw Object.assign(again, { costUsd: costOf(again) + spentUsd });
+    });
+    return { ...retry, costUsd: retry.costUsd + spentUsd };
+  }
 }
 
 function agentCwd(wss: Workspace[]): string {
@@ -260,21 +289,11 @@ export class SwitchRepoError extends Error {
   constructor(
     readonly targetRepos: string[],
     readonly reason: string,
+    readonly note: SwitchNote | null,
   ) {
     super(`switch repo to ${targetRepos.join(", ")}: ${reason}`);
     this.name = "SwitchRepoError";
   }
-}
-
-export function resolveTargetRepoNames(config: WorkerConfig, requested: string[]): string[] {
-  const out: string[] = [];
-  for (const raw of requested) {
-    const needle = raw.trim().toLowerCase();
-    if (!needle) continue;
-    const match = config.repos.find((r) => r.name.toLowerCase() === needle || r.github.toLowerCase() === needle || r.github.split("/").pop()?.toLowerCase() === needle);
-    if (match && !out.includes(match.name)) out.push(match.name);
-  }
-  return out;
 }
 
 function checkedResult(path: string, ticket: string, allowQuestion: boolean): TicketResult {
@@ -283,8 +302,7 @@ function checkedResult(path: string, ticket: string, allowQuestion: boolean): Ti
   if (result.status === "blocked") throw new Error(`agent stopped: ${result.blockedReason ?? "no reason given"}`);
   if (result.status === "not_needed") throw new NotNeededError(result.notNeededReason?.trim() || result.understanding || "verified no code change is needed");
   if (result.status === "switch_repo") {
-    if (result.targetRepos.length === 0) throw new Error("agent requested repo switch without naming targetRepos");
-    throw new SwitchRepoError(result.targetRepos, result.understanding || result.blockedReason || "fix belongs in another repo");
+    throw new SwitchRepoError(result.targetRepos, result.understanding || result.blockedReason || "fix belongs in another repo", result.switchNote);
   }
   if (result.status === "question") return askedResult(result, allowQuestion);
   if (result.summary.trim().length === 0) throw new Error("agent gave no summary");
@@ -341,8 +359,7 @@ function checkPlanOutcome(plan: PlanResult, ticket: string): void {
   if (plan.status === "blocked") throw new Error(`agent stopped: ${plan.blockedReason ?? "no reason given"}`);
   if (plan.status === "not_needed") throw new NotNeededError(plan.notNeededReason?.trim() || plan.historyFindings || plan.understanding || "verified no code change is needed");
   if (plan.status === "switch_repo") {
-    if (plan.targetRepos.length === 0) throw new Error("planner requested repo switch without naming targetRepos");
-    throw new SwitchRepoError(plan.targetRepos, plan.understanding || plan.historyFindings || "fix belongs in another repo");
+    throw new SwitchRepoError(plan.targetRepos, plan.understanding || plan.historyFindings || "fix belongs in another repo", plan.switchNote);
   }
   if (plan.status === "question") {
     if (!plan.question) throw new Error("planner chose to ask but wrote no question");
@@ -423,6 +440,7 @@ async function runPlanPhase(
   comments: Awaited<ReturnType<Context["tracker"]["comments"]>>,
   route: TicketRoute,
   extra: TicketPromptExtra,
+  mustPlan: boolean,
 ): Promise<{ plan: PlanResult | null; costUsd: number }> {
   const path = planFile(checkouts);
   const webSearch = ctx.rules.orchestrator.webSearchEnabled;
@@ -431,7 +449,7 @@ async function runPlanPhase(
   log("orchestrator.phase", { ticket: ticket.identifier, phase: "plan", model: route.plan.model, effort: route.plan.effort, complexity: route.complexity, webSearch });
   let costUsd = 0;
   try {
-    const run = await agentRun(ctx, workspaces(checkouts), prompt, route.planBudgetUsd, overrideFor(route.plan, "plan", tools));
+    const run = await thinkRun(ctx, workspaces(checkouts), prompt, route.planBudgetUsd, overrideFor(route.plan, "plan", tools));
     costUsd = run.costUsd;
     const plan = readResult(path, planResultSchema);
     for (const c of checkouts) await ctx.git.resetHard(c.ws, c.start).catch(() => undefined);
@@ -443,11 +461,17 @@ async function runPlanPhase(
   } catch (err) {
     if (err instanceof StopError || err instanceof QuestionError || err instanceof NotNeededError || err instanceof SwitchRepoError) throw err;
     const msg = errorMessage(err);
-    if (msg.startsWith("agent stopped:")) throw err;
+    if (mustPlan || msg.startsWith("agent stopped:")) throw err;
     for (const c of checkouts) await ctx.git.resetHard(c.ws, c.start).catch(() => undefined);
     log("orchestrator.plan_fallback", { ticket: ticket.identifier, error: msg, fallbackModel: route.execute.model });
     return { plan: null, costUsd: costUsd + costOf(err) };
   }
+}
+
+interface WorkBrief {
+  userNotes?: string;
+  restart?: string;
+  reviewNotes?: string;
 }
 
 async function runAgent(
@@ -455,14 +479,14 @@ async function runAgent(
   checkouts: Checkout[],
   ticket: Ticket,
   attempt: number,
-  userNotes?: string,
+  brief: WorkBrief,
 ): Promise<{ result: TicketResult; costUsd: number; route: TicketRoute | null; plan: PlanResult | null }> {
   const resultPath = resultFile(checkouts);
   const comments = await ctx.tracker.comments(ticket.id);
   const answers = questionThreads(comments);
   const history = await buildPreviousHistory(ctx, checkouts, ticket);
   const availableRepos = ctx.config.repos.map((r) => ({ name: r.name, github: r.github, about: r.about }));
-  const extra: TicketPromptExtra = { userNotes, history, availableRepos };
+  const extra: TicketPromptExtra = { ...brief, history, availableRepos };
   if (!useOrchestrator(ctx)) {
     const prompt = ticketPrompt(ticket, comments, resultPath, baseOf(checkouts), answers, folders(checkouts), undefined, extra);
     const run = await agentRun(ctx, workspaces(checkouts), prompt, ctx.rules.limits.costCapUsd);
@@ -484,7 +508,7 @@ async function runAgent(
     source: "foreman",
   });
 
-  const planned = await runPlanPhase(ctx, checkouts, ticket, comments, route, extra);
+  const planned = await runPlanPhase(ctx, checkouts, ticket, comments, route, extra, Boolean(brief.restart));
   const spent = route.triageCostUsd + planned.costUsd;
   const execChoice = planned.plan ? resolveExecutorAfterPlan(route, planned.plan, ctx.rules) : { ...route.execute, effort: "high" as const };
   if (planned.plan && execChoice.model !== route.execute.model) {
@@ -765,6 +789,21 @@ function stagingFailureText(check: StagingCheckRecord): string {
   return parts.join("\n");
 }
 
+const STAGING_STOPPED = "The staging test was stopped before it finished, so this change was not checked on staging.";
+
+async function checkOnStaging(ctx: Context, checkouts: Checkout[], ticket: Ticket, target: Checkout): Promise<StagingCheckRecord> {
+  await squashAll(ctx, checkouts, "wip");
+  const finishedWork = await marksOf(ctx, checkouts);
+  const check = await runStagingVerification(ctx, { ticket, repo: target.repo, ws: target.ws, phase: "before_merge", targetUrl: null });
+  const stopped = takeStoppedCheck();
+  checkpoint(check.costUsd);
+  await resetTo(ctx, finishedWork);
+  if (!stopped) return check;
+  log("staging.stopped_check", { id: check.id, ticket: ticket.identifier, reason: stopped });
+  const details = { ...check.details, error: stopped, stopped: true };
+  return finishStagingCheck(check.id, { ...check, status: "skipped", summary: STAGING_STOPPED, details }) ?? check;
+}
+
 async function verifyBeforeMergeStaging(ctx: Context, checkouts: Checkout[], ticket: Ticket, first: Work): Promise<Work> {
   if (!ctx.rules.staging.enabled || !ctx.rules.staging.beforeMerge || ctx.engine.name !== "claude-code") return first;
   let work = first;
@@ -773,7 +812,7 @@ async function verifyBeforeMergeStaging(ctx: Context, checkouts: Checkout[], tic
 
   const checks: StagingCheckRecord[] = [];
   for (const target of targets) {
-    let check = await runStagingVerification(ctx, { ticket, repo: target.repo, ws: target.ws, phase: "before_merge", targetUrl: null });
+    let check = await checkOnStaging(ctx, checkouts, ticket, target);
     work = { ...work, costUsd: work.costUsd + check.costUsd };
     if (check.status === "failed" && work.costUsd < ctx.rules.limits.costCapUsd) {
       const before = await marksOf(ctx, checkouts);
@@ -785,7 +824,7 @@ async function verifyBeforeMergeStaging(ctx: Context, checkouts: Checkout[], tic
         const run = await agentRun(ctx, workspaces(checkouts), prompt, Math.max(0.5, ctx.rules.limits.costCapUsd - work.costUsd), overrideFor(choice, "staging-fix"));
         const next = { ...work, result: checkedResult(resultPath, ticket.identifier, false), costUsd: work.costUsd + run.costUsd };
         work = await fixUntilGreen(ctx, checkouts, ticket, { ...next, reports: await settle(ctx, checkouts) });
-        check = await runStagingVerification(ctx, { ticket, repo: target.repo, ws: target.ws, phase: "before_merge", targetUrl: null });
+        check = await checkOnStaging(ctx, checkouts, ticket, target);
         work = { ...work, costUsd: work.costUsd + check.costUsd };
       } catch (err) {
         if (err instanceof StopError) throw err;
@@ -807,12 +846,18 @@ interface AuditJob {
   ticket: Ticket;
   route: TicketRoute;
   plan: PlanResult | null;
+  look: ReviewLook;
+}
+
+interface ReviewLook {
+  notes?: string;
+  budgetShare?: number;
 }
 
 function auditBudget(job: AuditJob, spentUsd: number): number {
   const left = job.ctx.rules.limits.costCapUsd - spentUsd;
   if (left < MIN_REVIEW_USD) return 0;
-  return Math.min(job.route.complexity === "complex" ? 1.5 : 1.0, Math.max(MIN_REVIEW_USD, Number((left * 0.4).toFixed(2))));
+  return Math.min(job.route.complexity === "complex" ? 1.5 : 1.0, Math.max(MIN_REVIEW_USD, Number((left * (job.look.budgetShare ?? 0.4)).toFixed(2))));
 }
 
 async function changedFiles(ctx: Context, checkouts: Checkout[]): Promise<string[]> {
@@ -834,7 +879,7 @@ async function runReviewer(job: AuditJob, prompt: string, path: string, phase: s
   rmSync(path, { force: true });
   const before = await marksOf(ctx, checkouts);
   try {
-    const run = await agentRun(ctx, workspaces(checkouts), prompt, budget, overrideFor(reviewer, phase, tools));
+    const run = await thinkRun(ctx, workspaces(checkouts), prompt, budget, overrideFor(reviewer, phase, tools));
     spent.usd += run.costUsd;
   } catch (err) {
     spent.usd += costOf(err);
@@ -894,7 +939,7 @@ async function reviewBranch(job: AuditJob, work: Work, phase: string): Promise<{
   const path = join(firstOf(checkouts).ws.outDir, "final-review.json");
   const spent = { usd: 0 };
   try {
-    const prompt = finalReviewPrompt(ticket, path, baseOf(checkouts), folders(checkouts), plan ?? undefined, work.result.tddRedObserved, ctx.rules.orchestrator.webSearchEnabled);
+    const prompt = finalReviewPrompt(ticket, path, baseOf(checkouts), folders(checkouts), plan ?? undefined, work.result.tddRedObserved, ctx.rules.orchestrator.webSearchEnabled, job.look.notes);
     const changed = await changedFiles(ctx, checkouts);
     const first = await runReviewer(job, prompt, path, phase, budget, spent);
     const review = await coverGaps(job, first, changed, work.costUsd, spent);
@@ -929,9 +974,13 @@ async function architectFix(job: AuditJob, work: Work, review: FinalReviewResult
   }
 }
 
-async function architectFinalReview(ctx: Context, checkouts: Checkout[], ticket: Ticket, first: Work, route: TicketRoute | null, plan: PlanResult | null): Promise<Work> {
-  if (!useOrchestrator(ctx) || !ctx.rules.orchestrator.finalReviewEnabled || !route) return first;
-  const job: AuditJob = { ctx, checkouts, ticket, route, plan };
+export function hasFinalReview(ctx: Context): boolean {
+  return useOrchestrator(ctx) && ctx.rules.orchestrator.finalReviewEnabled;
+}
+
+async function architectFinalReview(ctx: Context, checkouts: Checkout[], ticket: Ticket, first: Work, route: TicketRoute | null, plan: PlanResult | null, look: ReviewLook = {}): Promise<Work> {
+  if (!hasFinalReview(ctx) || !route) return first;
+  const job: AuditJob = { ctx, checkouts, ticket, route, plan, look };
   const opening = await reviewBranch(job, first, "final-review");
   if (!opening.review || !needsFix(opening.review)) return opening.work;
   if (opening.work.costUsd >= ctx.rules.limits.costCapUsd) return opening.work;
@@ -956,18 +1005,68 @@ async function closeAudit(ctx: Context, checkouts: Checkout[], ticket: Ticket, w
   return { ...work, audit };
 }
 
-async function doWork(ctx: Context, checkouts: Checkout[], ticket: Ticket, attempt: number, userNotes?: string): Promise<Work> {
+async function doWork(ctx: Context, checkouts: Checkout[], ticket: Ticket, attempt: number, brief: WorkBrief): Promise<Work> {
   const mapCtx = mapperContext(ctx);
   await prepareMaps(ctx, mapTargets(checkouts), (ws, prompt, budget) => engineRun(mapCtx, ws, prompt, budget, { effort: mapsEffort(ctx.rules) }));
-  const { result, costUsd, route, plan } = await runAgent(ctx, checkouts, ticket, attempt, userNotes);
+  const { result, costUsd, route, plan } = await runAgent(ctx, checkouts, ticket, attempt, brief);
   const reports = await settle(ctx, checkouts);
   if (reports.length === 0) throw new Error("agent made no code change");
   const green = await fixUntilGreen(ctx, checkouts, ticket, { result, costUsd, reports, reviews: [], unreviewed: [], stagingChecks: [], audit: null });
-  const audited = await architectFinalReview(ctx, checkouts, ticket, green, route, plan);
+  const audited = await architectFinalReview(ctx, checkouts, ticket, green, route, plan, { notes: brief.reviewNotes });
   const reviewedTrees = await treesOf(ctx, checkouts);
   const staged = await verifyBeforeMergeStaging(ctx, checkouts, ticket, audited);
   const reviewed = await reviewAndFix(ctx, checkouts, ticket, staged);
   return closeAudit(ctx, checkouts, ticket, reviewed, reviewedTrees);
+}
+
+export interface Rebuilt {
+  result: TicketResult;
+  body: string;
+  problem: string | null;
+}
+
+function failingChecks(work: Work): string | null {
+  const failed = work.reports.flatMap((r) => [...r.report.failures.map((f) => f.command), ...r.gates.fix]);
+  return failed.length > 0 ? `these checks still fail: ${failed.slice(0, 5).join("; ")}` : null;
+}
+
+function reviewProblem(work: Work): string | null {
+  if (!auditBlocks(work.audit)) return null;
+  const open = work.audit?.openIssues.find((i) => i.severity === "high")?.problem;
+  const missing = work.audit?.requirements.find((r) => r.status === "not_met")?.text;
+  return `the final review still found a serious problem: ${open ?? missing ?? "see the review"}`;
+}
+
+export async function rebuildFromTicket(ctx: Context, checkout: Checkout, ticket: Ticket, restart: string, related: string[]): Promise<Rebuilt> {
+  const work = await doWork(ctx, [checkout], ticket, 1, { restart, reviewNotes: siblingReviewNote(related) });
+  return { result: work.result, body: bodyFor(ticket, work, checkout, related, true), problem: failingChecks(work) ?? reviewProblem(work) };
+}
+
+export interface PullReview {
+  problem: string | null;
+  unchecked: boolean;
+  changes: string[];
+  tests: string[];
+}
+
+function openPullAsWork(repo: RepoConfig): Work {
+  const result = ticketResultSchema.parse({ status: "done", understanding: "", purpose: "", decisions: [], changes: [], tests: [] });
+  const report = { name: repo.name, report: { commands: [], failures: [] }, gates: { fix: [], flag: [] } };
+  return { result, costUsd: 0, reports: [report], reviews: [], unreviewed: [], stagingChecks: [], audit: null };
+}
+
+export async function reviewWholePull(ctx: Context, checkout: Checkout, ticket: Ticket, notes: string, budgetUsd: number): Promise<PullReview> {
+  const limited = { ...ctx, rules: { ...ctx.rules, limits: { ...ctx.rules.limits, costCapUsd: budgetUsd } } };
+  const triage: TriageResult = { complexity: "standard", reason: "last full review before the pull request is called ready", by: "heuristic", costUsd: 0 };
+  const before = openPullAsWork(checkout.repo);
+  const work = await architectFinalReview(limited, [checkout], ticket, before, buildTicketRoute(triage, limited.rules, budgetUsd), null, { notes, budgetShare: 0.7 });
+  if (work.audit?.status !== "done") throw new Error(`the full review did not finish: ${work.audit?.reason ?? "it did not run"}`);
+  const failing = failingChecks(work);
+  if (failing) throw new Error(failing);
+  const problem = reviewProblem(work);
+  if (!problem) await closeAudit(limited, [checkout], ticket, work, await treesOf(limited, [checkout]));
+  const changed = work.result !== before.result;
+  return { problem, unchecked: work.audit.changedAfter, changes: changed ? work.result.changes : [], tests: changed ? work.result.tests : [] };
 }
 
 async function cloneAll(ctx: Context, root: Workspace, repos: RepoConfig[]): Promise<Clone[]> {
@@ -1037,9 +1136,8 @@ function stagingFor(work: Work, name: string): string {
   return check ? formatStagingPrSection(check) : "";
 }
 
-function bodyFor(ticket: Ticket, work: Work, target: Checkout, changed: Checkout[], first: boolean): string {
+function bodyFor(ticket: Ticket, work: Work, target: Checkout, related: string[], first: boolean): string {
   const cost = first ? work.costUsd : 0;
-  const related = changed.filter((c) => c !== target).map((c) => c.repo.github);
   const gates = gatesSection(gatesFor(work, target.repo.name));
   const staging = stagingFor(work, target.repo.name);
   const body = [prBody(ticket, work.result, cost, reportFor(work, target.repo.name), reviewFor(work, target.repo.name), related), auditSection(work.audit), staging, gates].filter(Boolean).join("\n\n");
@@ -1057,7 +1155,8 @@ async function createPulls(ctx: Context, ticket: Ticket, changed: Checkout[], wo
   checkpoint();
   const urls: string[] = [];
   for (const [i, target] of changed.entries()) {
-    const body = bodyFor(ticket, work, target, changed, i === 0);
+    const related = changed.filter((c) => c !== target).map((c) => c.repo.github);
+    const body = bodyFor(ticket, work, target, related, i === 0);
     const pull = await ctx.github.createPull(target.repo.github, { title, body, head: branch, base: target.base, draft }).catch((err: unknown) => {
       if (urls.length === 0) throw err;
       throw new PartialPullsError(urls, target.repo.github, branch, err);
@@ -1099,7 +1198,7 @@ async function saveWipAll(ctx: Context, ticket: Ticket, checkouts: Checkout[], k
   }
 }
 
-async function openPulls(ctx: Context, ticket: Ticket, repos: RepoConfig[], held: Claim, userNotes?: string): Promise<string[]> {
+async function openPulls(ctx: Context, ticket: Ticket, repos: RepoConfig[], held: Claim, brief: WorkBrief): Promise<string[]> {
   const first = firstOf(repos);
   const base = await ctx.git.createTicketWorkspace(ticket.identifier, first.github, first.name);
   const kept = new Set<string>();
@@ -1111,7 +1210,7 @@ async function openPulls(ctx: Context, ticket: Ticket, repos: RepoConfig[], held
     const { branch } = await pickBranch(ctx, clones.map((c) => c.ws), wanted, ticket, held);
     checkouts = await branchAll(ctx, clones, branch);
     await held.lease.setBranch(branch);
-    const work = await doWork(ctx, checkouts, ticket, held.attempt, userNotes);
+    const work = await doWork(ctx, checkouts, ticket, held.attempt, brief);
     const title = prTitle(type, work.result.scope, work.result.summary, ticket.identifier);
     const changed = await pushables(ctx, await squashAll(ctx, checkouts, title));
     if (changed.length === 0) throw new Error("agent made no code change");
@@ -1223,47 +1322,85 @@ function sameRepoSet(a: RepoConfig[], b: RepoConfig[]): boolean {
   return b.every((r) => names.has(r.name.toLowerCase()));
 }
 
+function errorReason(err: unknown): string {
+  return err instanceof SwitchRepoError ? err.reason : errorMessage(err);
+}
+
+function githubsOf(visited: RepoConfig[][]): string[] {
+  return visited.flat().map((r) => r.github);
+}
+
+function reposToSwitchTo(ctx: Context, ticket: Ticket, err: SwitchRepoError, visited: RepoConfig[][]): RepoConfig[] | null {
+  const targets = switchTargets(ctx.config, err.targetRepos);
+  const allKnown = targets.repos.length > 0 && targets.unknown.length === 0;
+  if (!allKnown || visited.some((v) => sameRepoSet(v, targets.repos))) return null;
+  const agreed = agreedRepos(ticket.identifier);
+  if (targets.repos.every((r) => isListed(r, agreed))) return targets.repos;
+  const others = othersRepos(ctx.config, targets, [...agreed, ...githubsOf(visited)]);
+  return visited.length === 1 && others.length === 0 ? targets.repos : null;
+}
+
+async function switchAsQuestion(ctx: Context, ticket: Ticket, err: unknown, visited: RepoConfig[][]): Promise<unknown> {
+  if (!(err instanceof SwitchRepoError)) return err;
+  const targets = switchTargets(ctx.config, err.targetRepos);
+  if (targets.unknown.length === 0 && sameRepoSet(visited.at(-1) ?? [], targets.repos)) return err;
+  const others = othersRepos(ctx.config, targets, [...agreedRepos(ticket.identifier), ...githubsOf(visited)]);
+  const checked = [...new Set(visited.flat())];
+  return new QuestionError(switchQuestion(targets, checked, others, err, await ownersOf(ctx, others[0]?.github)));
+}
+
+async function ownersOf(ctx: Context, github: string | undefined): Promise<string[]> {
+  if (!github?.includes("/")) return [];
+  const people = await ctx.github.recentAuthors(github).catch((err: unknown) => {
+    log("runner.owners_error", { repo: github, error: errorMessage(err) });
+    return [];
+  });
+  return people.slice(0, 2);
+}
+
+function recordSwitch(ticket: Ticket, from: RepoConfig[], to: RepoConfig[], reason: string): string {
+  const fromNames = from.map((r) => r.name).join(", ");
+  const toNames = to.map((r) => r.name).join(", ");
+  log("runner.switch_repo", { ticket: ticket.identifier, from: fromNames, to: toNames, reason });
+  addJournal({ ticket: ticket.identifier, kind: "decision", text: `Switched repository from ${fromNames} to ${toNames}`, why: reason, by: "orchestrator", source: "foreman" });
+  const activeId = currentRun()?.id;
+  if (activeId) updateRunRepo(activeId, joinRepos(to.map((r) => r.github)));
+  return `Already checked ${fromNames}: ${reason}. Now work in ${toNames}.`;
+}
+
+function recordRestart(ticket: Ticket, why: string): string {
+  log("runner.start_over", { ticket: ticket.identifier, why });
+  addJournal({ ticket: ticket.identifier, kind: "decision", text: "Threw the work away and started again from a clean copy", why, by: "supervisor", source: "foreman" });
+  return `An earlier attempt at this ticket was stopped and thrown away: ${why}. The code here is a clean copy, none of that attempt is left. Work out the cause again from the ticket, and do not go down the same path.`;
+}
+
 async function workTicket(ctx: Context, ticket: Ticket, initialRepos: RepoConfig[], held: Claim, initialNotes?: string): Promise<RunOutcome> {
   let repos = initialRepos;
   let userNotes = initialNotes;
+  let restart: string | undefined;
   log("runner.start", { ticket: ticket.identifier, repo: joinRepos(repos.map((r) => r.github)), attempt: held.attempt, hasNotes: Boolean(userNotes?.trim()) });
   if (userNotes?.trim()) {
     addJournal({ ticket: ticket.identifier, kind: "decision", text: `Manual start instructions: ${clip(userNotes.trim(), 500)}`, why: "provided by developer when starting run", by: "user", source: "dashboard" });
   }
   await recordOptIn(ctx, ticket);
   let urls: string[] = [];
-  let switched = false;
+  const visited = [initialRepos];
   try {
     for (;;) {
       try {
-        urls = await openPulls(ctx, ticket, repos, held, userNotes);
+        urls = await openPulls(ctx, ticket, repos, held, { userNotes, restart });
         break;
       } catch (err) {
-        if (err instanceof SwitchRepoError && !switched) {
-          const nextNames = resolveTargetRepoNames(ctx.config, err.targetRepos);
-          const nextRepos = nextNames.length > 0 ? findRepos(ctx, nextNames) : [];
-          if (nextRepos.length > 0 && !sameRepoSet(repos, nextRepos)) {
-            const fromNames = repos.map((r) => r.name).join(", ");
-            const toNames = nextRepos.map((r) => r.name).join(", ");
-            switched = true;
-            log("runner.switch_repo", { ticket: ticket.identifier, from: fromNames, to: toNames, reason: err.reason });
-            addJournal({
-              ticket: ticket.identifier,
-              kind: "decision",
-              text: `Switched repository from ${fromNames} to ${toNames}`,
-              why: err.reason,
-              by: "orchestrator",
-              source: "foreman",
-            });
-            const activeId = currentRun()?.id;
-            if (activeId) updateRunRepo(activeId, joinRepos(nextRepos.map((r) => r.github)));
-            const handoff = `Already checked ${fromNames}: ${err.reason}. Now work in ${toNames}.`;
-            userNotes = userNotes?.trim() ? `${userNotes.trim()}\n\n${handoff}` : handoff;
-            repos = nextRepos;
-            continue;
-          }
+        const stopped = err instanceof PartialPullsError ? null : takeRestart();
+        if (stopped) {
+          restart = recordRestart(ticket, stopped);
+          continue;
         }
-        return settleError(ctx, ticket, err);
+        const next = err instanceof SwitchRepoError ? reposToSwitchTo(ctx, ticket, err, visited) : null;
+        if (!next) return settleError(ctx, ticket, await switchAsQuestion(ctx, ticket, err, visited));
+        userNotes = [userNotes?.trim(), recordSwitch(ticket, repos, next, errorReason(err))].filter(Boolean).join("\n\n");
+        visited.push(next);
+        repos = next;
       }
     }
   } finally {

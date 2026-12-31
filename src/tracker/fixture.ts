@@ -37,6 +37,12 @@ export class FixtureTracker implements Tracker {
     return this.data.tickets.filter((t) => identifiers.includes(t.identifier));
   }
 
+  async searchTickets(query: string, team: string, limit: number): Promise<Ticket[]> {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const inTeam = this.data.tickets.filter((t) => t.identifier.startsWith(`${team}-`));
+    return inTeam.filter((t) => words.every((w) => `${t.identifier} ${t.title} ${t.description}`.toLowerCase().includes(w))).slice(0, limit);
+  }
+
   async comments(): Promise<TicketComment[]> {
     return [];
   }

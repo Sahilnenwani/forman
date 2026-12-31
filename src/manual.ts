@@ -4,15 +4,17 @@ import type { WorkerConfig } from "./config.js";
 import type { Context } from "./context.js";
 import { readControl } from "./control.js";
 import { errorMessage, log } from "./log.js";
-import { answerNote, questionsForRun, syncQuestions } from "./questions.js";
+import { answerNote, moveFromReply, questionsForRun, syncQuestions } from "./questions.js";
 import { enqueueRun, isQueued, listQueue, queuePosition, removeQueued, type QueuedRun } from "./queue-store.js";
 import { repoCatalog, saveRepo, withSavedRepos, type RepoCatalog, type RepoChoice, type RepoList } from "./repo-catalog.js";
+import { switchTargets } from "./repo-switch.js";
 import { MAX_REPOS_PER_TICKET, repoPicker, type RepoPick, type RepoPicker } from "./repo-picker.js";
 import { runTicket, startBlock } from "./runner.js";
 import { addJournal } from "./journal.js";
-import { activeRuns, activeTickets, findRun, isTicketActive, onRunFinish, reservedNotStarted, updateRunRepo, type RunRecord } from "./runs.js";
+import { activeTickets, busySlots, findRun, isTicketActive, onRunFinish, updateRunRepo, type RunRecord } from "./runs.js";
 import { byNumber } from "./selector/select.js";
 import { saveTicketInfo } from "./ticket-info.js";
+import { isInFlow, isOtherTeam, isStartStatus, isTakenByOther, refuseUnstartable, refuseWrongPlace, StartRefused, TAKEN_BY_OTHER, TICKET_ID } from "./start-check.js";
 import { noteStartProblem } from "./start-problems.js";
 import type { Ticket } from "./types.js";
 
@@ -25,6 +27,13 @@ export interface TicketChoice {
   estimate: number | null;
   startable: boolean;
   reasons: string[];
+  moveTo: string | null;
+  assignedToOther: boolean;
+}
+
+export interface TicketSearch {
+  tickets: TicketChoice[];
+  note: string;
 }
 
 export interface StartResult {
@@ -40,8 +49,9 @@ export interface ManualStart {
   attachableRepos?(): Promise<RepoList>;
   addRepo?(github: string): Promise<{ name: string; github: string }>;
   updateRunRepos?(runId: string, repos: string[]): Promise<{ run: RunRecord; repos: string[] }>;
-  picks(): Promise<Record<string, RepoPick>>;
-  start(identifier: string, repos: string[], notes?: string): Promise<StartResult>;
+  search?(query: string): Promise<TicketSearch>;
+  picks(ticket?: string): Promise<Record<string, RepoPick>>;
+  start(identifier: string, repos: string[], notes?: string, moveStatus?: boolean): Promise<StartResult>;
   retry?(runId: string, notes?: string): Promise<StartResult>;
   resumeQuestion?(runId: string, notes?: string): Promise<StartResult>;
   syncAnswers?(): Promise<void>;
@@ -51,15 +61,23 @@ export interface ManualStart {
   isStarting?(ticket: string): boolean;
 }
 
-export class StartRefused extends Error {}
+export { StartRefused };
+
+const SEARCH_LIMIT = 20;
 
 const NO_REPOS = "no repos are set in worker.config.yml";
 
-function choice(ticket: Ticket, config: WorkerConfig, running: boolean, queuedPos: number | null): TicketChoice {
+function moveTarget(ctx: Context, status: string): string | null {
+  if (isStartStatus(ctx, status)) return null;
+  return ctx.rules.pick.statuses[0] ?? null;
+}
+
+function choice(ctx: Context, ticket: Ticket, running: boolean, queuedPos: number | null, me: string | null): TicketChoice {
   const reasons: string[] = [];
-  if (config.repos.length === 0) reasons.push(NO_REPOS);
+  if (ctx.config.repos.length === 0) reasons.push(NO_REPOS);
   if (running) reasons.push("already running");
   else if (queuedPos !== null) reasons.push(`queued (#${queuedPos})`);
+  else if (isTakenByOther(ctx, ticket, me)) reasons.push(TAKEN_BY_OTHER);
   return {
     ticket: ticket.identifier,
     title: ticket.title,
@@ -69,6 +87,8 @@ function choice(ticket: Ticket, config: WorkerConfig, running: boolean, queuedPo
     estimate: ticket.estimate,
     startable: reasons.length === 0,
     reasons,
+    moveTo: moveTarget(ctx, ticket.status),
+    assignedToOther: Boolean(me && ticket.assigneeId && ticket.assigneeId !== me),
   };
 }
 
@@ -104,7 +124,7 @@ function inFlightCount(starting: Set<string>): number {
   for (const id of starting) {
     if (!live.has(id)) extra += 1;
   }
-  return activeRuns() + reservedNotStarted() + extra;
+  return busySlots() + extra;
 }
 
 function refuseDuplicateOrBlocked(ctx: Context, ticketId: string, starting: Set<string>, enqueuing: Set<string>): void {
@@ -132,6 +152,23 @@ function resolveRunRepos(raw: string, config: WorkerConfig): string[] {
   return [...new Set(out)];
 }
 
+async function moveToStart(ctx: Context, ticket: Ticket, repos: string[], moveStatus: boolean): Promise<Ticket> {
+  refuseWrongPlace(ctx, ticket, moveStatus);
+  const to = moveTarget(ctx, ticket.status);
+  if (!to) return ticket;
+  await refuseUnstartable(ctx, ticket, repos);
+  await ctx.tracker.setStatus(ticket.id, ctx.rules.pick.team, to);
+  saveTicketInfo(ticket, to);
+  log("manual.moved_to_start", { ticket: ticket.identifier, from: ticket.status, to });
+  return { ...ticket, status: to };
+}
+
+async function putBack(ctx: Context, before: Ticket, moved: Ticket): Promise<void> {
+  if (before.status === moved.status) return;
+  await ctx.tracker.setStatus(before.id, ctx.rules.pick.team, before.status).catch((err: unknown) => log("manual.status_restore_error", { ticket: before.identifier, error: errorMessage(err) }));
+  saveTicketInfo(before, before.status);
+}
+
 async function resetIfStuckInProgress(ctx: Context, ticket: Ticket): Promise<Ticket> {
   const working = ctx.rules.statuses.working.toLowerCase();
   const back = ctx.rules.pick.statuses[0];
@@ -156,20 +193,50 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
     return listed;
   }
 
-  async function list(): Promise<TicketChoice[]> {
-    const ctx = currentContext();
+  function whoAmI(ctx: Context): Promise<string | null> {
+    return ctx.tracker.resolveUser(ctx.rules.pick.assignee ?? "me");
+  }
+
+  async function otherOpenTickets(ctx: Context, me: string | null): Promise<Ticket[]> {
+    if (!ctx.tracker.openTickets || !me) return [];
+    const open = await ctx.tracker.openTickets(me).catch((err: unknown) => {
+      log("manual.open_tickets_error", { error: errorMessage(err) });
+      return [];
+    });
+    return open.filter((t) => !isStartStatus(ctx, t.status) && !isInFlow(ctx, t.status) && !isOtherTeam(ctx, t.identifier)).sort(byNumber);
+  }
+
+  function toChoices(ctx: Context, found: Ticket[], me: string | null): TicketChoice[] {
     const live = activeTickets();
-    const queued = listQueue();
-    const posByTicket = new Map(queued.map((q, i) => [q.ticket, i + 1]));
-    return (await tickets(ctx)).map((t) => {
+    const posByTicket = new Map(listQueue().map((q, i) => [q.ticket, i + 1]));
+    return found.map((t) => {
       const id = t.identifier.toUpperCase();
-      return choice(t, ctx.config, starting.has(id) || live.has(id), posByTicket.get(id) ?? null);
+      return choice(ctx, t, starting.has(id) || live.has(id), posByTicket.get(id) ?? null, me);
     });
   }
 
-  async function picks(): Promise<Record<string, RepoPick>> {
+  async function list(): Promise<TicketChoice[]> {
     const ctx = currentContext();
-    const shown = listed ?? (await tickets(ctx));
+    const me = await whoAmI(ctx);
+    const [ready, others] = await Promise.all([tickets(ctx), otherOpenTickets(ctx, me)]);
+    const seen = new Set(ready.map((t) => t.identifier));
+    return toChoices(ctx, [...ready, ...others.filter((t) => !seen.has(t.identifier))], me);
+  }
+
+  async function search(query: string): Promise<TicketSearch> {
+    const ctx = currentContext();
+    const text = query.trim();
+    const { team } = ctx.rules.pick;
+    if (!ctx.tracker.searchTickets) return { tickets: [], note: "This tracker cannot be searched" };
+    if (TICKET_ID.test(text) && isOtherTeam(ctx, text)) return { tickets: [], note: `Foreman works on ${team} tickets only, and ${text.toUpperCase()} is on another team.` };
+    const [me, found] = await Promise.all([whoAmI(ctx), ctx.tracker.searchTickets(text, team, SEARCH_LIMIT)]);
+    const note = found.length === SEARCH_LIMIT ? `First ${SEARCH_LIMIT} matches. Type more to narrow them down.` : "";
+    return { tickets: toChoices(ctx, found, me), note };
+  }
+
+  async function picks(ticket?: string): Promise<Record<string, RepoPick>> {
+    const ctx = currentContext();
+    const shown = ticket ? [await ctx.tracker.getTicket(ticket)] : (listed ?? (await tickets(ctx)));
     const { repos } = await catalog.list(ctx.config, ctx.github);
     return picker.picks(shown, repos, ctx.config, ctx.rules.repoPicker.model);
   }
@@ -317,7 +384,7 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
     return { started: ticket.identifier, repos, queued: true, position };
   }
 
-  async function start(identifier: string, asked: string[], notes = ""): Promise<StartResult> {
+  async function start(identifier: string, asked: string[], notes = "", moveStatus = false): Promise<StartResult> {
     const cleanNotes = notes.trim().slice(0, 4000);
     const key = identifier.trim().toUpperCase();
     const base = { ...currentContext(), runId: randomUUID().slice(0, 8) };
@@ -326,8 +393,9 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
     if (hasSlot) {
       starting.add(key);
       try {
-        const ticket = await base.tracker.getTicket(identifier);
+        const found = await base.tracker.getTicket(identifier);
         const { ctx, repos } = await withRepos(base, catalog, asked);
+        const ticket = await moveToStart(ctx, found, repos, moveStatus);
         log("manual.start", { ticket: ticket.identifier, repos, by: "dashboard", hasNotes: Boolean(cleanNotes) });
         void work(ctx, ticket, repos, key, cleanNotes);
         return { started: ticket.identifier, repos };
@@ -338,9 +406,15 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
     }
     enqueuing.add(key);
     try {
-      const ticket = await base.tracker.getTicket(identifier);
-      const { repos } = await withRepos(base, catalog, asked);
-      return await enqueueValidated(ticket, repos, "manual", cleanNotes);
+      const found = await base.tracker.getTicket(identifier);
+      const { ctx, repos } = await withRepos(base, catalog, asked);
+      const ticket = await moveToStart(ctx, found, repos, moveStatus);
+      try {
+        return await enqueueValidated(ticket, repos, "manual", cleanNotes);
+      } catch (err) {
+        await putBack(ctx, found, ticket);
+        throw err;
+      }
     } finally {
       enqueuing.delete(key);
     }
@@ -409,8 +483,17 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
     return retryOrResume(runId, notes, "retry");
   }
 
+  async function moveAfterReply(runId: string): Promise<string> {
+    const wanted = moveFromReply(runId);
+    const known = switchTargets(currentContext().config, wanted);
+    if (known.repos.length === 0 || known.unknown.length > 0) return "";
+    const { repos } = await updateRunRepos(runId, wanted);
+    return `You now work in ${repos.join(" and ")}, because the last run found that the fix belongs there. If the reply above says not to do it there, change nothing and return status "blocked" with that reason.`;
+  }
+
   async function resumeQuestion(runId: string, notes = ""): Promise<StartResult> {
-    return retryOrResume(runId, notes, "answer");
+    const moved = await moveAfterReply(runId);
+    return retryOrResume(runId, [notes.trim(), moved].filter(Boolean).join("\n\n"), "answer");
   }
 
   async function syncAnswers(): Promise<void> {
@@ -424,5 +507,5 @@ export function manualStart(currentContext: () => Context, picker: RepoPicker = 
     return removed;
   }
 
-  return { list, repos, attachableRepos, addRepo, updateRunRepos, picks, start, retry, resumeQuestion, syncAnswers, queue: listQueue, cancelQueued, drain, isStarting: (ticket) => starting.has(ticket.trim().toUpperCase()) };
+  return { list, search, repos, attachableRepos, addRepo, updateRunRepos, picks, start, retry, resumeQuestion, syncAnswers, queue: listQueue, cancelQueued, drain, isStarting: (ticket) => starting.has(ticket.trim().toUpperCase()) };
 }

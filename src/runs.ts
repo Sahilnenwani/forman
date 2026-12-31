@@ -98,9 +98,48 @@ export function reservedNotStarted(): number {
   return count;
 }
 
+export interface WaitingRun extends RunMeta {
+  since: string;
+  canCancel: boolean;
+}
+
+interface Waiter extends WaitingRun {
+  cancel: AbortController;
+}
+
+const waiting: Waiter[] = [];
+
+export function waitingRuns(): WaitingRun[] {
+  return waiting.map(({ cancel: _cancel, ...run }) => run);
+}
+
+export function busySlots(): number {
+  const othersWaiting = waiting.filter((w) => w.kind !== "ticket").length;
+  return active.size + reservedNotStarted() + othersWaiting;
+}
+
+export function cancelWaiting(ticket: string): boolean {
+  const key = ticket.trim().toUpperCase();
+  const found = waiting.find((w) => w.canCancel && w.ticket.toUpperCase() === key);
+  if (!found) return false;
+  found.cancel.abort();
+  leaveLine(found);
+  log("run.wait_cancelled", { kind: found.kind, ticket: found.ticket });
+  return true;
+}
+
+function leaveLine(waiter: Waiter): void {
+  const at = waiting.indexOf(waiter);
+  if (at >= 0) waiting.splice(at, 1);
+}
+
+function isWaitingToWork(key: string): boolean {
+  return waiting.some((w) => w.kind !== "staging" && w.ticket.toUpperCase() === key);
+}
+
 export function isTicketActive(ticket: string): boolean {
   const key = ticket.trim().toUpperCase();
-  return reserved.has(key) || activeTickets().has(key);
+  return reserved.has(key) || activeTickets().has(key) || isWaitingToWork(key);
 }
 
 export function saveRun(r: RunRecord): void {
@@ -177,6 +216,11 @@ export function roundsOf(parent: string): RunRecord[] {
 export function runsInReview(): RunRecord[] {
   const rows = db().prepare("select * from runs where status = 'review' order by started_at").all() as unknown as RunRow[];
   return rows.map(fromRow);
+}
+
+export function pullsOpenedHere(): Set<string> {
+  const rows = db().prepare("select distinct pr from runs where kind in ('ticket', 'chat') and pr is not null and pr != ''").all() as { pr: string }[];
+  return new Set(rows.flatMap((r) => r.pr.split(" ")).filter((url) => url.length > 0));
 }
 
 export function runsTrackingPrs(limit = 100): RunRecord[] {
@@ -256,12 +300,12 @@ export function updateRunRepo(id: string, repo: string): void {
   db().prepare("update runs set repo = ? where id = ?").run(repo, id);
 }
 
-export function sumPullCostUsd(prUrl: string): number {
+export function sumPullCostUsd(prUrl: string, since = ""): number {
   if (!prUrl) return 0;
   try {
     const row = db()
-      .prepare("select coalesce(sum(cost_usd), 0) as total from runs where pr is not null and instr(pr, ?) > 0")
-      .get(prUrl) as { total?: number } | undefined;
+      .prepare("select coalesce(sum(cost_usd), 0) as total from runs where pr is not null and instr(pr, ?) > 0 and started_at >= ?")
+      .get(prUrl, since) as { total?: number } | undefined;
     return Number(row?.total ?? 0);
   } catch {
     return 0;
@@ -334,18 +378,39 @@ function runLimit(ctx: Context): number {
   return Math.max(1, ctx.rules.limits.maxConcurrentRuns);
 }
 
-function mustWaitForSlot(ctx: Context): boolean {
-  if (currentRun() || active.size === 0 || active.size < runLimit(ctx)) return false;
+function mustWaitForSlot(ctx: Context, ahead: number): boolean {
+  if (currentRun() || active.size + ahead < runLimit(ctx)) return false;
   return !readControl().halted;
 }
 
-export async function withRun(ctx: Context, meta: RunMeta, work: () => Promise<RunOutcome>): Promise<RunOutcome> {
-  if (mustWaitForSlot(ctx)) log("run.waiting_for_slot", { kind: meta.kind, ticket: meta.ticket, active: active.size, limit: runLimit(ctx) });
-  while (mustWaitForSlot(ctx)) await sleep(SLOT_POLL_MS);
+async function takeSlot(ctx: Context, meta: RunMeta, scope: RunScope, canCancel: boolean): Promise<boolean> {
+  if (!mustWaitForSlot(ctx, waiting.length)) {
+    active.set(scope.id, scope);
+    return true;
+  }
+  const waiter: Waiter = { ...meta, since: new Date().toISOString(), canCancel, cancel: new AbortController() };
+  waiting.push(waiter);
+  log("run.waiting_for_slot", { kind: meta.kind, ticket: meta.ticket, active: active.size, limit: runLimit(ctx), position: waiting.length });
+  const { signal } = waiter.cancel;
+  while (!signal.aborted && mustWaitForSlot(ctx, waiting.indexOf(waiter))) {
+    await sleep(SLOT_POLL_MS, undefined, { signal }).catch(() => undefined);
+  }
+  leaveLine(waiter);
+  if (signal.aborted) return false;
+  active.set(scope.id, scope);
+  return true;
+}
+
+export const CANCELLED_BEFORE_START = "cancelled before it started";
+
+export async function withRun(ctx: Context, meta: RunMeta, work: () => Promise<RunOutcome>, opts: { canCancel?: boolean } = {}): Promise<RunOutcome> {
   const scope: RunScope = { id: randomUUID().slice(0, 8), ticket: meta.ticket, abort: new AbortController(), costUsd: 0 };
+  if (!(await takeSlot(ctx, meta, scope, opts.canCancel ?? false))) {
+    notifyRunFinished();
+    return { status: "stopped", detail: CANCELLED_BEFORE_START };
+  }
   const record = startRecord(meta, scope.id);
   save(record);
-  active.set(scope.id, scope);
   const outcome = await runScope.run(scope, async () => {
     log("run.start", { kind: meta.kind, ticket: meta.ticket, repo: meta.repo, reason: meta.reason ?? "" });
     return settle(work);
@@ -408,10 +473,39 @@ export function liveRuns(): RunScope[] {
   return [...active.values()];
 }
 
-export function stopWithNote(id: string, note: string): boolean {
+function stoppedByPerson(run: RunScope): boolean {
+  const control = readControl();
+  return control.halted || control.stopRuns.includes(run.id);
+}
+
+function liftStop(run: RunScope): string {
+  const why = run.stopNote ?? "the supervisor stopped it";
+  delete run.stopNote;
+  run.startOver = false;
+  run.liftedStops = (run.liftedStops ?? 0) + 1;
+  run.abort = new AbortController();
+  run.taskStartedAt = new Date().toISOString();
+  return why;
+}
+
+export function takeRestart(): string | null {
+  const run = currentRun();
+  if (!run?.startOver || run.restarted || stoppedByPerson(run)) return null;
+  run.restarted = true;
+  return liftStop(run);
+}
+
+export function takeStoppedCheck(): string | null {
+  const run = currentRun();
+  if (!run?.stopNote || stoppedByPerson(run)) return null;
+  return liftStop(run);
+}
+
+export function stopWithNote(id: string, note: string, startOver = false): boolean {
   const scope = active.get(id);
   if (!scope || scope.abort.signal.aborted) return false;
   scope.stopNote = note;
+  scope.startOver = startOver;
   scope.abort.abort();
   runScope.run(scope, () => log("control.stop_ack", { by: "supervisor", note }));
   return true;

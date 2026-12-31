@@ -184,7 +184,7 @@ function doctorDeps(over: Partial<DoctorDeps> = {}): DoctorDeps {
     }),
     canPush: async () => true,
     canReadChecks: async () => true,
-    cliVersion: async () => "2.1.330 (Claude Code)\n",
+    cliVersion: async () => "2.1.358 (Claude Code)\n",
     claudeLogin: async () => ({ state: "in", method: "claude.ai" }),
     ...over,
   };
@@ -194,22 +194,22 @@ describe("doctor", () => {
   it("passes when everything is in place", async () => {
     const checks = await runDoctor(doctorDeps());
     expect(checks.filter((c) => !c.ok)).toEqual([]);
-    expect(checks.find((c) => c.name === "engine claude-code")?.detail).toBe("2.1.330 (Claude Code)");
+    expect(checks.find((c) => c.name === "engine claude-code")?.detail).toBe("2.1.358 (Claude Code)");
   });
 
   it("checks the reviewer only when cross review is on", async () => {
     const base = doctorDeps();
     expect((await runDoctor(base)).some((c) => c.name.startsWith("reviewer"))).toBe(false);
     const rules = { ...base.rules, crossReview: { ...base.rules.crossReview, enabled: true } };
-    const on = await runDoctor(doctorDeps({ rules, cliVersion: async (bin) => (bin === "agy" ? "1.6.0\n" : "2.1.330 (Claude Code)\n") }));
+    const on = await runDoctor(doctorDeps({ rules, cliVersion: async (bin) => (bin === "agy" ? "1.6.0\n" : "2.1.358 (Claude Code)\n") }));
     expect(on.find((c) => c.name === "reviewer agy")).toMatchObject({ ok: true, detail: "1.6.0, uses your agy login" });
     const missing = await runDoctor(doctorDeps({ rules, cliVersion: async (bin) => {
       if (bin === "agy") throw new Error("not found");
-      return "2.1.330 (Claude Code)\n";
+      return "2.1.358 (Claude Code)\n";
     } }));
     expect(missing.find((c) => c.name === "reviewer agy")).toMatchObject({ ok: false, detail: "agy did not run: not found" });
     const gemini = { ...rules, crossReview: { ...rules.crossReview, reviewer: "gemini" as const } };
-    const old = await runDoctor(doctorDeps({ rules: gemini, cliVersion: async (bin) => (bin === "gemini" ? "0.9.0\n" : "2.1.330 (Claude Code)\n") }));
+    const old = await runDoctor(doctorDeps({ rules: gemini, cliVersion: async (bin) => (bin === "gemini" ? "0.9.0\n" : "2.1.358 (Claude Code)\n") }));
     expect(old.find((c) => c.name === "reviewer gemini")).toMatchObject({ ok: true, detail: "0.9.0, no GEMINI_API_KEY, uses your gemini login" });
   });
 

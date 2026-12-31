@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import type { Engine, EngineResult, EngineTask } from "../src/engine/engine.js";
-import type { CheckRun, CommitStatus, GitHubApi, IssueComment, OrgRepo, OwnRepo, Pull, PullCheck, PullFacts, PullState, Review, Thread } from "../src/github/client.js";
+import type { CheckRun, CommitStatus, GitHubApi, IssueComment, OrgRepo, OwnRepo, Pull, PullCheck, PullFacts, PullRef, PullState, Review, Thread } from "../src/github/client.js";
 import type { Tracker } from "../src/tracker/tracker.js";
 import type { OptInFacts, Ticket, TicketComment } from "../src/types.js";
 
@@ -78,6 +78,12 @@ export function emptyFacts(over: Partial<PullFacts> = {}): PullFacts {
 }
 
 export class FakeGitHub implements GitHubApi {
+  authors: Record<string, string[]> = {};
+
+  async recentAuthors(repo: string): Promise<string[]> {
+    return this.authors[repo] ?? [];
+  }
+
   pulls: (Pull & { base: string; repo: string; draft: boolean })[] = [];
   reviewList: Review[] = [];
   threads: Thread[] = [];
@@ -165,6 +171,10 @@ export class FakeGitHub implements GitHubApi {
     return pull;
   }
 
+  async updatePullBody(_repo: string, number: number, body: string): Promise<void> {
+    this.pulls = this.pulls.map((p) => (p.number === number ? { ...p, body } : p));
+  }
+
   strangers = new Set<string>();
 
   async trustedAuthors(_repo: string, logins: string[]): Promise<Set<string>> {
@@ -221,6 +231,10 @@ export class FakeGitHub implements GitHubApi {
 
   async pullState(): Promise<PullState> {
     return this.mergeState;
+  }
+
+  async pullStates(pulls: PullRef[]): Promise<Map<string, string>> {
+    return new Map(pulls.map((pull) => [pull.url, this.mergeState.state]));
   }
 
   async replyThread(threadId: string, body: string): Promise<void> {

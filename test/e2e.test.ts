@@ -10,13 +10,14 @@ import { Notify } from "../src/notifier/registry.js";
 import { manualStart } from "../src/manual.js";
 import { claimOf } from "../src/claim-store.js";
 import { db } from "../src/db.js";
-import { claimLine, GAVE_UP, TAKEN_UP } from "../src/markers.js";
+import { claimLine, GAVE_UP, pullTicket, TAKEN_UP } from "../src/markers.js";
 import { halt, readControl, requestStop } from "../src/control.js";
 import { reclaim, reconcile } from "../src/reconcile.js";
 import { withSavedRepos } from "../src/repo-catalog.js";
 import { currentRun } from "../src/run-context.js";
 import { findRun, loadRuns, saveRun, type RunRecord } from "../src/runs.js";
 import { prStatuses } from "../src/pr-status.js";
+import { toThread } from "../src/github/client.js";
 import { readTicketRulesText, saveTicketRules } from "../src/rules-file.js";
 import { runTicket } from "../src/runner.js";
 import { statePath } from "../src/state.js";
@@ -109,7 +110,7 @@ describe("runner end to end", () => {
     expect(pull?.title).toBe("fix(checkout): Show summary after a drop (ENG-42)");
     expect(pull?.base).toBe("dev");
     expect(pull?.headRef).toBe("fix/show-summary-after-drop");
-    expect(pull?.body).toContain("foreman ticket=ENG-42");
+    expect(pull?.body).toContain("foreman task=ENG-42");
     expect(pull?.body).not.toContain("cost=");
     const log = git(remote, "log", "--format=%an|%B", "fix/show-summary-after-drop", "-1");
     expect(log).toContain("foreman|fix(checkout): Show summary after a drop (ENG-42)");
@@ -203,6 +204,83 @@ describe("watcher end to end", () => {
     openPull();
     await watchAll(capRounds(context(skipAll), 1));
     expect(findRun(parent.id)).toMatchObject({ status: "done", detail: "1 PR ready to merge" });
+  });
+
+  it("only looks at a PR that another person's Foreman opened", async () => {
+    await runTicket(context(doneResult), ticket, ["shop-core"]);
+    const { pull } = openPull();
+    db().prepare("delete from runs").run();
+    pull.author = "Maya";
+    github.threads = [reviewThread("Rename it.")];
+    const engine = new FakeEngine(skipAll);
+    const before = github.commentsPosted.length;
+    await watchAll({ ...context(skipAll), engine });
+    expect(engine.prompts).toHaveLength(0);
+    github.threads = [];
+    await watchAll({ ...context(skipAll), engine });
+    expect(github.commentsPosted).toHaveLength(before);
+    expect(loadRuns()).toHaveLength(0);
+    expect(prStatuses([pull.url])[0]).toMatchObject({ ticket: "ENG-42", state: "open" });
+  });
+
+  it("still works on a PR it opened under a GitHub login it no longer has", async () => {
+    await runTicket(context(doneResult), ticket, ["shop-core"]);
+    const { pull } = openPull();
+    pull.author = "old-login";
+    github.login = async () => Promise.reject(new Error("GET /user returned 403"));
+    github.threads = [reviewThread("Rename it.")];
+    await watchAll(context(skipAll));
+    expect(loadRuns().filter((r) => r.kind === "fix")).toHaveLength(1);
+  });
+
+  it("works on a PR opened by its own GitHub login when the run is gone from its records", async () => {
+    await runTicket(context(doneResult), ticket, ["shop-core"]);
+    openPull();
+    db().prepare("delete from runs").run();
+    github.threads = [reviewThread("Rename it.")];
+    await watchAll(context(skipAll));
+    expect(loadRuns().filter((r) => r.kind === "fix")).toHaveLength(1);
+  });
+
+  it("does not count rounds another person's Foreman ran on its PR", async () => {
+    await runTicket(context(doneResult), ticket, ["shop-core"]);
+    openPull();
+    const note = (body: string) => ({ body, login: "Maya", isBot: false, createdAt: "2027-01-01T00:00:00.000Z", url: "c" });
+    github.people = [note("Follow-up update could not complete: timed out\n\n<!-- foreman round=1 sha=abc failed=1 -->")];
+    github.threads = [reviewThread("Rename it.")];
+    await watchAll(capRounds(context(skipAll), 1));
+    const rounds = github.commentsPosted.filter((c) => c.includes("foreman round="));
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0]).toContain("foreman round=1");
+  });
+
+  it("does not answer its own thread reply, but does answer a person's", async () => {
+    await runTicket(context(doneResult), ticket, ["shop-core"]);
+    openPull();
+    const comment = (login: string, body: string, day: number) => ({ author: { login, __typename: "User" }, body, path: "a.txt", line: 1, url: "u", createdAt: `2027-01-0${day}T00:00:00.000Z` });
+    const finding = comment("Maya", "Rename it.", 1);
+    github.threads = [toThread("T_1", false, finding, [finding])];
+    const decline = (task: EngineTask) => {
+      writeResult(task, { status: "done", fixed: [], skipped: ["Kept the name"], tests: [], threadReplies: [{ n: 1, action: "skipped", reply: "The ticket asks for this name." }] });
+    };
+    const engine = new FakeEngine(decline);
+    const ctx = { ...context(decline), engine };
+    await watchAll(ctx);
+    expect(engine.prompts).toHaveLength(1);
+    const own = comment("worker", github.threadReplies[0]?.body ?? "", 3);
+    github.threads = [toThread("T_1", false, finding, [finding, own])];
+    await watchAll(ctx);
+    expect(engine.prompts).toHaveLength(1);
+    const sentDuringTheFix = comment("worker", "Please rename it anyway.", 2);
+    github.threads = [toThread("T_1", false, finding, [finding, sentDuringTheFix, own])];
+    await watchAll(ctx);
+    expect(engine.prompts).toHaveLength(2);
+  });
+
+  it("finds its PRs by the new tag and by the one older versions wrote", () => {
+    expect(pullTicket("## What\n\n<!-- foreman task=ENG-42 -->")).toBe("ENG-42");
+    expect(pullTicket("## What\n\n<!-- foreman ticket=ENG-42 -->")).toBe("ENG-42");
+    expect(pullTicket("## What")).toBeNull();
   });
 
   it("closes the review run when its PR is merged", async () => {
@@ -458,14 +536,18 @@ describe("worker checks", () => {
     };
     await watchAll(context(noChange));
     expect(github.threadReplies).toEqual([
-      { threadId: "T_INVALID", body: "Intentional behavior per ticket spec." },
-      { threadId: "T_ALREADY", body: "Already addressed: Already guarded in line 10." },
+      { threadId: "T_INVALID", body: "Intentional behavior per ticket spec.\n\n<!-- foreman reply=1 -->" },
+      { threadId: "T_ALREADY", body: "Already addressed: Already guarded in line 10.\n\n<!-- foreman reply=1 -->" },
     ]);
     expect(github.resolvedThreads).toEqual(["T_ALREADY"]);
 
     github.threads = [{ ...reviewThread("Old hunk", "2026-01-01T00:00:00.000Z", "T_OUTDATED"), isOutdated: true }];
     await watchAll(context(skipAll));
     expect(github.resolvedThreads).toContain("T_OUTDATED");
+
+    github.threads = [{ ...reviewThread("Old hunk", "2026-01-01T00:00:00.000Z", "T_ANSWERED"), isOutdated: true, answered: true }];
+    await watchAll(context(skipAll));
+    expect(github.resolvedThreads).not.toContain("T_ANSWERED");
   });
 
   it("uses per-ticket rule overrides in the watcher without changing global rules", async () => {
@@ -812,8 +894,8 @@ describe("one run across several repos", () => {
     const [first, second] = github.pulls;
     expect(first?.headRef).toBe("fix/show-summary-after-drop");
     expect(second?.headRef).toBe("fix/show-summary-after-drop");
-    expect(first?.body).toContain("foreman ticket=ENG-42");
-    expect(second?.body).toContain("foreman ticket=ENG-42");
+    expect(first?.body).toContain("foreman task=ENG-42");
+    expect(second?.body).toContain("foreman task=ENG-42");
     expect(first?.body).not.toContain("cost=");
     expect(second?.body).not.toContain("cost=");
     expect(first?.body).toContain("Related PR on the same branch in Acme-Inc/shop-checks.");

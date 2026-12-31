@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { recordLine, recordStream } from "../src/actions.js";
 import { saveRepoArchitecture } from "../src/architecture-store.js";
+import { ChatRefused } from "../src/chat.js";
 import { readControl } from "../src/control.js";
 import { clearProblem, reportProblem, saveSchedule } from "../src/health.js";
 import type { ManualStart } from "../src/manual.js";
@@ -355,12 +356,42 @@ describe("dashboard live stream", () => {
   });
 });
 
+describe("a rework waiting for a slot", () => {
+  async function startWithChat(chat: object): Promise<number> {
+    const s = createDashboard({ ...options(TOKEN), chat: chat as never });
+    server = s;
+    await new Promise<void>((done) => s.listen(0, "127.0.0.1", () => done()));
+    return (s.address() as AddressInfo).port;
+  }
+
+  it("is part of the dashboard state", async () => {
+    const port = await start(TOKEN);
+    expect(JSON.parse((await call(port, "GET", "/api/state")).body).waiting).toEqual([]);
+  });
+
+  it("can be cancelled with the token only, and says so when there is nothing to cancel", async () => {
+    const cancelled: string[] = [];
+    const port = await startWithChat({
+      cancel: (ticket: string) => {
+        if (ticket !== "ENG-42") throw new ChatRefused("nothing is waiting for ENG-9");
+        cancelled.push(ticket);
+        return { waiting: null };
+      },
+    });
+    expect((await post(port, "/api/tickets/ENG-42/chat/cancel", {}, { "x-dashboard-token": "wrong" })).status).toBe(401);
+    expect(cancelled).toEqual([]);
+    const ok = await post(port, "/api/tickets/ENG-42/chat/cancel", {});
+    expect([ok.status, JSON.parse(ok.body)]).toEqual([200, { state: { waiting: null } }]);
+    expect((await post(port, "/api/tickets/ENG-9/chat/cancel", {})).status).toBe(409);
+  });
+});
+
 describe("dashboard manual start", () => {
   function fakeManual(started: string[]): ManualStart {
     return {
       list: async () => [
-        { ticket: "ENG-1", title: "Fix it", url: "https://linear.app/x/ENG-1", status: "Todo", labels: ["ShopCore"], estimate: 2, startable: true, reasons: [] },
-        { ticket: "ENG-2", title: "Too big", url: "https://linear.app/x/ENG-2", status: "Todo", labels: [], estimate: 8, startable: true, reasons: [] },
+        { ticket: "ENG-1", title: "Fix it", url: "https://linear.app/x/ENG-1", status: "Todo", labels: ["ShopCore"], estimate: 2, startable: true, reasons: [], moveTo: null, assignedToOther: false },
+        { ticket: "ENG-2", title: "Too big", url: "https://linear.app/x/ENG-2", status: "Todo", labels: [], estimate: 8, startable: true, reasons: [], moveTo: null, assignedToOther: false },
       ],
       repos: async () => ({ repos: [{ name: "shop-core", github: "Acme-Inc/shop-core", source: "config" as const, description: "Backend" }], note: "" }),
       picks: async () => ({ "ENG-1": { repos: ["shop-core"], why: "Backend work", by: "model" as const } }),
@@ -380,6 +411,28 @@ describe("dashboard manual start", () => {
     expect(JSON.parse((await call(port, "GET", "/api/repos")).body).repos).toEqual([{ name: "shop-core", github: "Acme-Inc/shop-core", source: "config", description: "Backend" }]);
     expect(JSON.parse((await call(port, "GET", "/api/repo-picks")).body)).toEqual({ "ENG-1": { repos: ["shop-core"], why: "Backend work", by: "model" } });
     expect(JSON.parse((await call(port, "GET", "/api/state")).body).canStart).toBe(true);
+  });
+
+  it("searches any ticket, passes the move on, and suggests a repo for one ticket", async () => {
+    const seen: unknown[] = [];
+    const manual: ManualStart = {
+      ...fakeManual([]),
+      search: async (query) => ({ tickets: [], note: `looked for ${query}` }),
+      picks: async (ticket) => ({ [ticket ?? "all"]: { repos: [], why: "", by: "labels" as const } }),
+      start: async (ticket, repos, notes, moveStatus) => {
+        seen.push([ticket, notes, moveStatus]);
+        return { started: ticket, repos };
+      },
+    };
+    const port = await start(TOKEN, manual);
+    expect(JSON.parse((await call(port, "GET", "/api/ticket-search?q=%20invoice%20total%20")).body)).toEqual({ tickets: [], note: "looked for invoice total" });
+    expect((await call(port, "GET", "/api/ticket-search?q=a")).status).toBe(400);
+    expect((await call(port, "GET", `/api/ticket-search?q=${"a".repeat(101)}`)).status).toBe(400);
+    expect(Object.keys(JSON.parse((await call(port, "GET", "/api/repo-picks?ticket=ENG-7")).body))).toEqual(["ENG-7"]);
+    expect((await call(port, "GET", "/api/repo-picks?ticket=../etc")).status).toBe(400);
+    await post(port, "/api/tickets/start", { ticket: "ENG-7", repos: ["shop-core"], moveStatus: true });
+    await post(port, "/api/tickets/start", { ticket: "ENG-7", repos: ["shop-core"], moveStatus: "yes" });
+    expect(seen).toEqual([["ENG-7", "", true], ["ENG-7", "", false]]);
   });
 
   it("starts a ticket with the right token only", async () => {

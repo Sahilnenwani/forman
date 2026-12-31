@@ -335,7 +335,7 @@ function setupBlocksStart(state) {
 
 function scheduleSummary(schedule) {
   if (!schedule) return "The scheduler is not running. Start runs by hand.";
-  if (schedule.runningPass) return "Checking PRs right now.";
+  if (schedule.runningPass || schedule.checkingPrs) return "Checking PRs right now.";
   const at = schedule.nextWatchAt || schedule.nextAt;
   if (!at) return "No check is planned.";
   if (Date.parse(at) <= Date.now()) return `The ${time(at)} PR check has not started yet.`;
@@ -361,12 +361,24 @@ function liveNode(run) {
   return li;
 }
 
+function waitingNode(item) {
+  const li = el("li");
+  const b = button("", "td-live is-waiting", () => item.parent && openRun(item.parent));
+  b.disabled = !item.parent;
+  const top = el("span", "td-live-top");
+  top.append(el("span", "td-dot"), el("span", "td-ticket", item.ticket), el("span", "td-age", waitedFor(item)));
+  b.append(top, el("span", "td-live-step", `${waitName(item)} waiting for a free slot`));
+  li.append(b);
+  return li;
+}
+
 function renderLive(state) {
   const live = state.runs.filter((r) => r.status === "running");
+  const waiting = state.waiting || [];
   const { active, limit } = activeSlotInfo(state);
   $("td-slots").textContent = `${active} of ${limit} slots in use`;
-  if (!changed("live", [live.map((r) => [r.id, r.liveRound, view.nowByRun.get(r.liveRound || r.id)]), minuteNow()])) return;
-  const nodes = live.map(liveNode);
+  if (!changed("live", [live.map((r) => [r.id, r.liveRound, view.nowByRun.get(r.liveRound || r.id)]), waiting, minuteNow()])) return;
+  const nodes = [...live.map(liveNode), ...waiting.map(waitingNode)];
   if (nodes.length === 0) nodes.push(el("li", "calm", "No agent is running."));
   $("td-live").replaceChildren(...nodes);
 }
@@ -378,6 +390,7 @@ function mergedAt(run) {
 
 function stageOf(run, item) {
   if (run.status === "running") return "building";
+  if (waitingFollowUp(run)) return "queued";
   if (item && item.kind === "merge") return "ready";
   if (item) return "you";
   if (isMergedRun(run)) return Date.now() - Date.parse(mergedAt(run) || run.startedAt) < MERGED_DAYS_MS ? "merged" : null;
@@ -403,6 +416,7 @@ function boardCards(state) {
 
 function boardNote(run, stage, item) {
   if (stage === "building") return `started ${ago(run.startedAt)}`;
+  if (stage === "queued") return `${waitName(waitingFollowUp(run)).toLowerCase()} waiting`;
   if (stage === "merged") return ago(mergedAt(run) || run.startedAt);
   if (item) return ATTENTION_KINDS[item.kind].label;
   const left = blockerCount(run);
@@ -588,6 +602,8 @@ function idleStep(run) {
 
 function nextStep(run) {
   if (run.status === "running") return { tone: "live", text: view.nowByRun.get(run.liveRound || run.id) || "The agent is working on it." };
+  const waiting = waitingFollowUp(run);
+  if (waiting) return { tone: "warn", text: `${waitName(waiting)} is waiting for a free slot and starts by itself.` };
   const item = latestAttention(run);
   if (!item) return idleStep(run);
   return { tone: ATTENTION_KINDS[item.kind].tone, text: NEXT_STEPS[item.kind] || item.text };

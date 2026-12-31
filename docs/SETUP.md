@@ -69,7 +69,7 @@ On GitHub, first protect your base branch: require a pull request with an approv
    ```
 
    In Docker: `docker compose run --rm foreman dry-run`. You should see one line per ticket and a count such as `1 picked, 0 skipped`. If you see none, check that a ticket is in your pick status and assigned as your rules say.
-2. On the dashboard press **Start run**, choose a repo next to a ticket and press **Start**. The list shows tickets in a pick status that match your assignee rule. The label and estimate rules do not apply to a hand start.
+2. On the dashboard press **Start run**, choose a repo next to a ticket and press **Start**. The list shows your open tickets, and the search box finds any other ticket on the team. One that is not in a pick status is moved there first, and its row says so. The label and estimate rules do not apply to a hand start.
 3. Watch it under **Running now** on **Today**. Foreman moves the ticket to `statuses.working`, writes the change, runs the repo's checks, opens a pull request and moves the ticket to `statuses.done`. If it has a question, it appears under **Needs you** and on the Linear ticket.
 4. Review the pull request on GitHub and merge it yourself. Foreman may first add fixes for review findings and failed CI checks.
 
